@@ -1,0 +1,12 @@
+{
+  "sandbox_account_id": "111122223333",
+  "region": "us-east-1",
+  "aws_mode": "simulated",
+  "aws_read_role_arn": null,
+  "aws_write_role_arn": null,
+  "brain": "auto",
+  "model": "claude-opus-5-5",
+  "approval_validity_minutes": 60,
+  "postcheck_timeout_seconds": 300,
+  "postcheck_poll_seconds": 10
+}

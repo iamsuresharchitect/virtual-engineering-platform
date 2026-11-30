@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.venv/
+data/
+config/users.json
+config/settings.json
+*.egg-info/
+.pytest_cache/

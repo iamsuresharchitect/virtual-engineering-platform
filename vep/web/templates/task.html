@@ -1,0 +1,63 @@
+{% extends "base.html" %}{% block title %}{{ task.id }} · VEP{% endblock %}{% block body %}
+{% if task.state.value in ('Submitted','Investigating') %}<meta http-equiv="refresh" content="3">{% endif %}
+{% if msg %}<div class="flash ok">{{ msg }}</div>{% endif %}{% if error %}<div class="flash err">{{ error }}</div>{% endif %}
+<h1>{{ task.id }} <span class="chip s-{{ task.state.value }}">{{ task.state.value }}</span></h1>
+<div class="grid2">
+<div class="card"><h2>Request</h2>
+<p>{{ task.input.request }}</p>
+<p class="muted">Requested by <b>{{ task.requester }}</b> · {{ task.created_at.strftime('%Y-%m-%d %H:%M') }} UTC · urgency {{ task.input.urgency }}
+{% if task.input.instance_id %} · instance {{ task.input.instance_id }}{% endif %}{% if task.input.app_tag %} · app {{ task.input.app_tag }}{% endif %}</p>
+{% for c in task.clarifications %}<p><b>Agent asked:</b> {{ c.question }}<br><b>{{ task.requester }} answered:</b> {{ c.answer }}</p>{% endfor %}
+{% if task.recommendation and not plan %}<h3>Agent conclusion</h3><p>{{ task.recommendation }}</p>{% endif %}
+{% if task.outcome %}<h3>Outcome</h3><p>{{ task.outcome }}</p>{% endif %}
+<p class="muted mono">correlation {{ task.correlation_id }} · agent {{ task.brain or '-' }}</p>
+</div>
+<div class="card"><h2>Next step</h2>
+{% if task.state.value in ('Submitted','Investigating') %}<p>The agent is investigating with read-only tools. This page refreshes.</p>
+{% elif task.state == TaskState.CLARIFICATION_NEEDED %}
+<p><b>The agent needs an answer:</b> {{ task.clarification_question }}</p>
+{% if user.username == task.requester %}<form method="post" action="/tasks/{{ task.id }}/clarify"><input type="hidden" name="csrf" value="{{ csrf }}">
+<textarea name="answer" rows="2" required></textarea><p><button>Send answer</button></p></form>
+{% else %}<p class="muted">Waiting for {{ task.requester }} to answer.</p>{% endif %}
+{% elif task.state == TaskState.AWAITING_APPROVAL %}
+{% if user.has('approver') and user.username != task.requester %}
+<p>Review the exact plan below. Your approval is bound to plan version {{ plan_version }} and is valid for {{ settings.approval_validity_minutes }} minutes.</p>
+<form method="post" action="/tasks/{{ task.id }}/decision"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="plan_hash" value="{{ plan_hash }}">
+<label>Comment (optional)</label><input name="comment">
+<p class="row"><button name="decision" value="approve">Approve StartInstances</button><button class="danger" name="decision" value="reject">Reject</button></p></form>
+{% else %}<p class="muted">Waiting for an approver other than the requester.</p>{% endif %}
+{% elif task.state == TaskState.APPROVED %}
+<p>Approved. The policy gateway re-checks approval, plan hash, target and live state immediately before the single write.</p>
+<form method="post" action="/tasks/{{ task.id }}/execute"><input type="hidden" name="csrf" value="{{ csrf }}"><button>Run approved change</button></form>
+{% else %}<p class="muted">No action pending. This task is {{ task.state.value }}.</p>{% endif %}
+</div></div>
+
+{% if plan %}<div class="card"><h2>Plan v{{ plan_version }}</h2>
+<p><b>{{ plan.operation }}</b> on <span class="mono">{{ plan.instance_id }}</span> in {{ plan.account_id }} / {{ plan.region }}</p>
+<p>{{ plan.summary }}</p>
+<div class="grid2">
+<div><h3>Evidence</h3><ul>{% for e in plan.evidence %}<li>{{ e.fact }} <span class="muted">({{ e.source }})</span></li>{% endfor %}</ul></div>
+<div><h3>Risks</h3><ul>{% for r in plan.risks %}<li>{{ r }}</li>{% endfor %}</ul>
+<h3>Prechecks</h3><ul>{% for r in plan.prechecks %}<li>{{ r }}</li>{% endfor %}</ul>
+<h3>Postchecks</h3><ul>{% for r in plan.postchecks %}<li>{{ r }}</li>{% endfor %}</ul></div></div>
+<p class="muted">Runbook {{ plan.runbook_version }}</p><p class="muted mono">plan sha256 {{ plan_hash }}</p></div>{% endif %}
+
+{% if approvals %}<div class="card"><h2>Approval records</h2><table><tr><th>Decision</th><th>Approver</th><th>Bound to</th><th>Valid until</th></tr>
+{% for a in approvals %}<tr><td>{{ a.decision.value }}{% if a.comment %}<br><span class="muted">{{ a.comment }}</span>{% endif %}</td>
+<td>{{ a.approver }}<br><span class="muted">signed in {{ a.approver_authenticated_at.strftime('%H:%M') }} UTC</span></td>
+<td class="mono">{{ a.operation }} {{ a.resource_id }}<br>plan {{ a.plan_hash[:16] }}…</td><td>{{ a.valid_until.strftime('%Y-%m-%d %H:%M') }} UTC</td></tr>{% endfor %}</table></div>{% endif %}
+
+<div class="card"><h2>Agent investigation trace</h2>
+{% if not traces %}<p class="muted">Nothing yet.</p>{% endif %}
+{% for t in traces %}
+{% if t.kind == 'tool_call' %}<details><summary><b>{{ t.body.tool }}</b>({{ t.body.args|tojson }}){% if t.body.is_error %} <span class="chip s-Failed">refused</span>{% endif %}</summary><pre>{{ t.body.result|tojson(indent=2) }}</pre></details>
+{% elif t.kind == 'agent_thinking' %}<details><summary class="muted">Agent reasoning summary</summary><pre>{{ t.body.summary }}</pre></details>
+{% elif t.kind == 'agent_text' %}<p>{{ t.body.text }}</p>
+{% elif t.kind == 'proposal' %}<p><b>Proposal: {{ t.body.kind }}</b>{% if t.body.reason %}: {{ t.body.reason }}{% endif %}{% if t.body.question %}: {{ t.body.question }}{% endif %}</p>
+{% elif t.kind == 'model_call' %}<p class="muted mono">model {{ t.body.model }} · {{ t.body.stop_reason }} · request {{ t.body.request_id }}</p>
+{% else %}<pre>{{ t.kind }}: {{ t.body|tojson }}</pre>{% endif %}
+{% endfor %}</div>
+
+<div class="card"><h2>Audit events</h2><table><tr><th>#</th><th>Actor</th><th>Event</th><th>Detail</th></tr>
+{% for e in events %}<tr><td>{{ e.seq }}</td><td>{{ e.actor }}</td><td>{{ e.kind }}</td><td class="mono">{{ e.detail|tojson }}</td></tr>{% endfor %}</table></div>
+{% endblock %}

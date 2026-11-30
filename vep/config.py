@@ -1,0 +1,104 @@
+"""Platform configuration.
+
+Everything that bounds what the platform may touch (account, region, target tag,
+allowlisted operation) lives here and in IAM, never in prompts or runbooks.
+"""
+from __future__ import annotations
+
+import json
+import os
+import secrets
+from dataclasses import dataclass, field
+from pathlib import Path
+
+
+@dataclass(frozen=True)
+class Settings:
+    # Sandbox boundary
+    sandbox_account_id: str = "111122223333"
+    region: str = "us-east-1"
+    target_tag_key: str = "vep-poc"
+    target_tag_value: str = "true"
+    do_not_start_tag_key: str = "vep-do-not-start"
+
+    # The single allowlisted write for the pilot workflow
+    workflow: str = "restore-stopped-sandbox-server"
+    allowed_write_operations: tuple[str, ...] = ("StartInstances",)
+
+    # AWS access: "simulated" (built-in fake sandbox) or "aws" (real sandbox account)
+    aws_mode: str = "simulated"
+    aws_read_profile: str | None = None
+    aws_read_role_arn: str | None = None
+    aws_write_role_arn: str | None = None
+
+    # Agent reasoning: "claude", "heuristic" or "auto" (claude when credentials exist)
+    brain: str = "auto"
+    model: str = "claude-opus-5-5"
+    agent_max_turns: int = 12
+
+    # Governance
+    approval_validity_minutes: int = 60
+    approval_signing_key: str = field(default="", repr=False)
+    postcheck_timeout_seconds: float = 300.0
+    postcheck_poll_seconds: float = 10.0
+
+    # Storage
+    data_dir: Path = Path("./data")
+    users_file: Path = Path("./config/users.json")
+
+    @property
+    def db_path(self) -> Path:
+        return self.data_dir / "vep.sqlite3"
+
+
+def _signing_key(data_dir: Path) -> str:
+    env = os.environ.get("VEP_APPROVAL_SIGNING_KEY")
+    if env:
+        return env
+    data_dir.mkdir(parents=True, exist_ok=True)
+    key_file = data_dir / "approval_signing.key"
+    if not key_file.exists():
+        key_file.write_text(secrets.token_hex(32))
+        key_file.chmod(0o600)
+    return key_file.read_text().strip()
+
+
+def load_settings(config_file: str | os.PathLike | None = None, **overrides) -> Settings:
+    """Load settings from an optional JSON file, then VEP_* env vars, then overrides."""
+    values: dict = {}
+    path = Path(config_file or os.environ.get("VEP_CONFIG", "config/settings.json"))
+    if path.exists():
+        values.update(json.loads(path.read_text()))
+    env_map = {
+        "VEP_SANDBOX_ACCOUNT_ID": "sandbox_account_id",
+        "VEP_REGION": "region",
+        "VEP_AWS_MODE": "aws_mode",
+        "VEP_AWS_READ_PROFILE": "aws_read_profile",
+        "VEP_AWS_READ_ROLE_ARN": "aws_read_role_arn",
+        "VEP_AWS_WRITE_ROLE_ARN": "aws_write_role_arn",
+        "VEP_BRAIN": "brain",
+        "VEP_MODEL": "model",
+        "VEP_DATA_DIR": "data_dir",
+        "VEP_USERS_FILE": "users_file",
+        "VEP_APPROVAL_VALIDITY_MINUTES": "approval_validity_minutes",
+    }
+    for env, key in env_map.items():
+        if os.environ.get(env):
+            values[key] = os.environ[env]
+    values.update(overrides)
+    for key in ("data_dir", "users_file"):
+        if key in values:
+            values[key] = Path(values[key])
+    if "approval_validity_minutes" in values:
+        values["approval_validity_minutes"] = int(values["approval_validity_minutes"])
+    if "allowed_write_operations" in values:
+        values["allowed_write_operations"] = tuple(values["allowed_write_operations"])
+    data_dir = values.get("data_dir", Settings.data_dir)
+    if not values.get("approval_signing_key"):
+        values["approval_signing_key"] = _signing_key(Path(data_dir))
+    s = Settings(**values)
+    if s.aws_mode not in ("simulated", "aws"):
+        raise ValueError("aws_mode must be 'simulated' or 'aws'")
+    if set(s.allowed_write_operations) != {"StartInstances"}:
+        raise ValueError("The POC allows exactly one write operation: StartInstances")
+    return s

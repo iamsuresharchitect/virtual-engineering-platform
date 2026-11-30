@@ -1,0 +1,27 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "DenyAllOtherRegions",
+      "Effect": "Deny",
+      "NotAction": ["iam:*", "sts:*", "organizations:*", "support:*"],
+      "Resource": "*",
+      "Condition": { "StringNotEquals": { "aws:RequestedRegion": "us-east-1" } }
+    },
+    {
+      "Sid": "DenyCrossAccountRoleAssumption",
+      "Effect": "Deny",
+      "Action": "sts:AssumeRole",
+      "NotResource": "arn:aws:iam::SANDBOX_ACCOUNT_ID:role/*"
+    },
+    {
+      "Sid": "DenyNetworkPathsOut",
+      "Effect": "Deny",
+      "Action": [
+        "ec2:CreateVpcPeeringConnection", "ec2:AcceptVpcPeeringConnection", "ec2:CreateTransitGatewayVpcAttachment",
+        "ec2:CreateVpnConnection", "ec2:CreateVpnGateway"
+      ],
+      "Resource": "*"
+    }
+  ]
+}
