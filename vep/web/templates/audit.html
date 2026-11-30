@@ -1,0 +1,8 @@
+{% extends "base.html" %}{% block body %}
+<div class="card"><h2>Audit log</h2>
+<p>{% if chain_ok %}<span class="chip s-Completed">Hash chain intact</span>{% else %}<span class="chip s-Failed">{{ chain_msg }}</span>{% endif %}
+<span class="muted">Append-only; each event carries the hash of the one before it.</span></p>
+<table><tr><th>#</th><th>Time (UTC)</th><th>Task</th><th>Actor</th><th>Event</th><th>Detail</th></tr>
+{% for e in events %}<tr><td>{{ e.seq }}</td><td class="muted">{{ e.at.strftime('%m-%d %H:%M:%S') }}</td>
+<td>{% if e.task_id %}<a href="/tasks/{{ e.task_id }}">{{ e.task_id }}</a>{% endif %}</td><td>{{ e.actor }}</td><td>{{ e.kind }}</td><td class="mono">{{ e.detail|tojson }}</td></tr>{% endfor %}
+</table></div>{% endblock %}

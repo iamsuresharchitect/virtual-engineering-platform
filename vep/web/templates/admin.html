@@ -1,0 +1,22 @@
+{% extends "base.html" %}{% block body %}
+{% if msg %}<div class="flash ok">{{ msg }}</div>{% endif %}
+<div class="grid2">
+<div class="card"><h2>Kill switch</h2>
+<p>Currently <b>{{ 'ON (writes blocked)' if kill_switch else 'off' }}</b>. Only admins can change it; it takes effect on the next write without a redeploy.</p>
+{% if user.has('admin') %}<form method="post" action="/admin/killswitch"><input type="hidden" name="csrf" value="{{ csrf }}">
+{% if kill_switch %}<button name="state" value="off">Turn off</button>{% else %}<button class="danger" name="state" value="on">Turn on</button>{% endif %}</form>{% endif %}
+</div>
+<div class="card"><h2>Engineers</h2><table><tr><th>User</th><th>Roles</th></tr>
+{% for u in users %}<tr><td>{{ u.display_name }} <span class="muted">({{ u.username }})</span></td><td>{{ u.roles|sort|join(', ') }}</td></tr>{% endfor %}</table></div>
+</div>
+<div class="card"><h2>In-scope sandbox instances ({{ settings.target_tag_key }}={{ settings.target_tag_value }})</h2>
+<table><tr><th>Instance</th><th>Name</th><th>State</th><th>App</th><th>Tags</th></tr>
+{% for i in instances %}
+<tr><td class="mono">{{ i.InstanceId }}</td>
+<td>{% for t in i.Tags if t.Key == 'Name' %}{{ t.Value }}{% endfor %}</td>
+<td><span class="chip">{{ i.State.Name }}</span></td>
+<td>{% for t in i.Tags if t.Key == 'App' %}{{ t.Value }}{% endfor %}</td>
+<td class="mono">{% for t in i.Tags if t.Key not in ('Name','App','vep-poc') %}{{ t.Key }}={{ t.Value }} {% endfor %}</td></tr>{% endfor %}
+</table>
+{% if settings.aws_mode == 'simulated' and user.has('admin') %}<form method="post" action="/admin/reset-sandbox" style="margin-top:10px"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary">Reset simulated sandbox</button></form>{% endif %}
+</div>{% endblock %}

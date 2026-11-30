@@ -1,0 +1,12 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "OnlyThePolicyGatewayIdentity",
+      "Effect": "Allow",
+      "Principal": { "AWS": "arn:aws:iam::SANDBOX_ACCOUNT_ID:role/vep-gateway-host" },
+      "Action": "sts:AssumeRole",
+      "Condition": { "StringEquals": { "sts:RoleSessionName": "vep-gateway-write" } }
+    }
+  ]
+}

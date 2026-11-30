@@ -1,0 +1,27 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "DescribeOnlyInSandboxRegion",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DescribeInstances",
+        "ec2:DescribeInstanceStatus",
+        "ec2:DescribeVolumes",
+        "cloudwatch:GetMetricStatistics"
+      ],
+      "Resource": "*",
+      "Condition": { "StringEquals": { "aws:RequestedRegion": "us-east-1" } }
+    },
+    { "Sid": "WhoAmI", "Effect": "Allow", "Action": "sts:GetCallerIdentity", "Resource": "*" },
+    {
+      "Sid": "NoWritesNoSecrets",
+      "Effect": "Deny",
+      "Action": [
+        "ec2:Start*", "ec2:Stop*", "ec2:Terminate*", "ec2:Modify*", "ec2:Create*", "ec2:Delete*",
+        "ssm:SendCommand", "ssm:StartSession", "secretsmanager:*", "kms:Decrypt", "iam:*", "sts:AssumeRole"
+      ],
+      "Resource": "*"
+    }
+  ]
+}

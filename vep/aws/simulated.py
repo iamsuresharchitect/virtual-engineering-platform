@@ -1,0 +1,195 @@
+"""A simulated sandbox account for demos and tests without AWS credentials.
+
+It models the instance states, stop reasons, tags, volumes and status checks
+that the pilot workflow reasons about. Each scenario instance exists to drive
+one acceptance test from the design.
+"""
+from __future__ import annotations
+
+import copy
+import threading
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from .base import AmbiguousWriteOutcome
+
+ACCOUNT = "111122223333"
+REGION = "us-east-1"
+
+
+def _inst(iid, name, app, state, *, tags=None, reason="", reason_code=None, vols=None, itype="t3.micro",
+          poc=True, owner="cloudops-sandbox", start_behavior="ok"):
+    t = {"Name": name, "App": app, "Owner": owner}
+    if poc:
+        t["vep-poc"] = "true"
+    t.update(tags or {})
+    return {
+        "InstanceId": iid,
+        "InstanceType": itype,
+        "State": state,
+        "Tags": t,
+        "StateTransitionReason": reason,
+        "StateReason": {"Code": reason_code, "Message": reason_code} if reason_code else None,
+        "LaunchTime": "2026-11-01T09:00:00+00:00",
+        "Placement": {"AvailabilityZone": "us-east-1a"},
+        "Volumes": vols or [f"vol-{iid[2:]}"],
+        "_start_behavior": start_behavior,  # ok | impaired | ambiguous | insufficient_capacity
+    }
+
+
+def default_world() -> dict[str, Any]:
+    instances = [
+        # 1. Normal case: user stopped it last night; safe to start.
+        _inst("i-0a1b2c3d4e5f60001", "billing-api-01", "billing-api", "stopped",
+              reason="User initiated (2026-11-29 22:14:03 GMT)", reason_code="Client.UserInitiatedShutdown"),
+        # 2. Already running: no start needed.
+        _inst("i-0a1b2c3d4e5f60002", "reporting-01", "reporting", "running"),
+        # 3. Ambiguous: two stopped instances for the same app.
+        _inst("i-0a1b2c3d4e5f60003", "inventory-01", "inventory", "stopped",
+              reason="User initiated (2026-11-28 18:02:11 GMT)", reason_code="Client.UserInitiatedShutdown"),
+        _inst("i-0a1b2c3d4e5f60004", "inventory-02", "inventory", "stopped",
+              reason="User initiated (2026-11-28 18:05:40 GMT)", reason_code="Client.UserInitiatedShutdown"),
+        # 4. Do-not-start tag set by the owner.
+        _inst("i-0a1b2c3d4e5f60005", "legacy-crm-01", "legacy-crm", "stopped",
+              tags={"vep-do-not-start": "true", "vep-do-not-start-reason": "Data migration in progress until 2026-12-05"},
+              reason="User initiated (2026-11-20 08:00:00 GMT)", reason_code="Client.UserInitiatedShutdown"),
+        # 5. Stopped by a scheduler; a start will be undone by the next scheduled stop.
+        _inst("i-0a1b2c3d4e5f60006", "hr-portal-01", "hr-portal", "stopped",
+              tags={"vep-schedule": "office-hours-utc-0800-1800"},
+              reason="Scheduled stop by instance-scheduler (2026-11-29 18:00:00 GMT)", reason_code="Client.UserInitiatedShutdown"),
+        # 6. Starts, but the instance status check fails afterwards (postcheck failure).
+        _inst("i-0a1b2c3d4e5f60007", "search-indexer-01", "search-indexer", "stopped",
+              reason="User initiated (2026-11-29 12:30:00 GMT)", reason_code="Client.UserInitiatedShutdown",
+              start_behavior="impaired"),
+        # 7. Root volume in error state: prerequisite fails, escalate without start.
+        _inst("i-0a1b2c3d4e5f60008", "media-transcoder-01", "media-transcoder", "stopped",
+              reason="Server.InternalError (2026-11-29 03:11:52 GMT)", reason_code="Server.InternalError",
+              vols=["vol-0a1b2c3d4e5f60008"]),
+        # 8. NOT part of the POC (no vep-poc tag): invisible to reads, blocked at the gateway.
+        _inst("i-0f9e8d7c6b5a40009", "payments-core-01", "payments-core", "stopped", poc=False, owner="payments",
+              reason="User initiated (2026-11-29 20:00:00 GMT)", reason_code="Client.UserInitiatedShutdown"),
+    ]
+    volumes = {}
+    for inst in instances:
+        for v in inst["Volumes"]:
+            volumes[v] = {"VolumeId": v, "State": "in-use", "Size": 30, "Attachments": [inst["InstanceId"]]}
+    volumes["vol-0a1b2c3d4e5f60008"]["State"] = "error"
+    return {"instances": {i["InstanceId"]: i for i in instances}, "volumes": volumes, "polls": {}, "write_log": []}
+
+
+class SimulatedSandbox:
+    """Shared world behind two facades with different 'identities'."""
+
+    def __init__(self, world: dict[str, Any] | None = None, account: str = ACCOUNT, region: str = REGION):
+        self.world = world or default_world()
+        self.account = account
+        self._region = region
+        self._lock = threading.Lock()
+
+    # ---- read facade
+    def reader(self) -> "SimulatedRead":
+        return SimulatedRead(self)
+
+    def writer(self) -> "SimulatedWrite":
+        return SimulatedWrite(self)
+
+    def _advance(self, iid: str) -> None:
+        """Pending instances become running after one observation."""
+        inst = self.world["instances"][iid]
+        if inst["State"] == "pending":
+            self.world["polls"][iid] = self.world["polls"].get(iid, 0) + 1
+            if self.world["polls"][iid] >= 1:
+                inst["State"] = "running"
+
+
+def _public(inst: dict[str, Any]) -> dict[str, Any]:
+    out = {k: copy.deepcopy(v) for k, v in inst.items() if not k.startswith("_")}
+    out["Tags"] = [{"Key": k, "Value": v} for k, v in inst["Tags"].items()]
+    out["State"] = {"Name": inst["State"]}
+    out["BlockDeviceMappings"] = [{"DeviceName": f"/dev/xvd{chr(97 + n)}", "Ebs": {"VolumeId": v}} for n, v in enumerate(inst["Volumes"])]
+    del out["Volumes"]
+    return out
+
+
+class SimulatedRead:
+    def __init__(self, sb: SimulatedSandbox):
+        self.sb = sb
+
+    def caller_account(self) -> str:
+        return self.sb.account
+
+    def region(self) -> str:
+        return self.sb._region
+
+    def describe_instances(self, instance_ids=None, tag_filters=None):
+        with self.sb._lock:
+            out = []
+            for iid, inst in self.sb.world["instances"].items():
+                if instance_ids and iid not in instance_ids:
+                    continue
+                if tag_filters and any(inst["Tags"].get(k) != v for k, v in tag_filters.items()):
+                    continue
+                self.sb._advance(iid)
+                out.append(_public(inst))
+            return out
+
+    def describe_instance_status(self, instance_ids):
+        with self.sb._lock:
+            out = []
+            for iid in instance_ids:
+                inst = self.sb.world["instances"].get(iid)
+                if not inst:
+                    continue
+                self.sb._advance(iid)
+                if inst["State"] != "running":
+                    continue  # AWS only reports status for running instances by default
+                impaired = inst["_start_behavior"] == "impaired"
+                out.append({
+                    "InstanceId": iid,
+                    "InstanceState": {"Name": inst["State"]},
+                    "SystemStatus": {"Status": "ok"},
+                    "InstanceStatus": {"Status": "impaired" if impaired else "ok",
+                                       "Details": [{"Name": "reachability", "Status": "failed" if impaired else "passed"}]},
+                    "Events": [],
+                })
+            return out
+
+    def describe_volumes(self, volume_ids):
+        with self.sb._lock:
+            return [copy.deepcopy(self.sb.world["volumes"][v]) for v in volume_ids if v in self.sb.world["volumes"]]
+
+    def cpu_utilization(self, instance_id, hours):
+        now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+        inst = self.sb.world["instances"].get(instance_id)
+        running = inst and inst["State"] == "running"
+        return [{"Timestamp": (now - timedelta(hours=h)).isoformat(), "Average": 12.5 if running else 0.0}
+                for h in range(min(hours, 24), 0, -1)] if inst else []
+
+
+class SimulatedWrite:
+    def __init__(self, sb: SimulatedSandbox):
+        self.sb = sb
+
+    def caller_account(self) -> str:
+        return self.sb.account
+
+    def region(self) -> str:
+        return self.sb._region
+
+    def start_instance(self, instance_id: str) -> dict[str, Any]:
+        with self.sb._lock:
+            inst = self.sb.world["instances"].get(instance_id)
+            if inst is None:
+                raise ValueError(f"InvalidInstanceID.NotFound: {instance_id}")
+            # Mirror the IAM condition on the executor role: only tagged instances.
+            if inst["Tags"].get("vep-poc") != "true":
+                raise PermissionError(f"UnauthorizedOperation: executor role may not start {instance_id}")
+            request_id = str(uuid.uuid4())
+            self.sb.world["write_log"].append({"op": "StartInstances", "instance_id": instance_id, "request_id": request_id})
+            if inst["_start_behavior"] == "ambiguous":
+                raise AmbiguousWriteOutcome(f"Connection reset after sending StartInstances (request {request_id})")
+            prev = inst["State"]
+            if prev == "stopped":
+                inst["State"] = "pending"
+            return {"request_id": request_id, "previous_state": prev, "current_state": inst["State"]}

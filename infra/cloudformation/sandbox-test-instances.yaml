@@ -1,0 +1,91 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Virtual Engineering Platform POC - tagged test instances for the sandbox account.
+  Deploy ONLY in the approved isolated sandbox account. Creates three t3.micro instances
+  (billing-api, inventory x2) tagged vep-poc=true, plus the agent read role and executor write role.
+  Stop the instances after creation so the agent has something to restore.
+
+Parameters:
+  AmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+  SubnetId:
+    Type: AWS::EC2::Subnet::Id
+    Description: Private subnet in the sandbox VPC (no route to production or on-premises)
+  GatewayHostRoleArn:
+    Type: String
+    Description: ARN of the role the VEP host runs as (the only principal that may assume the executor role)
+
+Resources:
+  BillingApi:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref AmiId
+      InstanceType: t3.micro
+      SubnetId: !Ref SubnetId
+      Tags: [{Key: Name, Value: billing-api-01}, {Key: App, Value: billing-api}, {Key: Owner, Value: cloudops-sandbox}, {Key: vep-poc, Value: "true"}]
+  Inventory1:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref AmiId
+      InstanceType: t3.micro
+      SubnetId: !Ref SubnetId
+      Tags: [{Key: Name, Value: inventory-01}, {Key: App, Value: inventory}, {Key: Owner, Value: cloudops-sandbox}, {Key: vep-poc, Value: "true"}]
+  Inventory2:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref AmiId
+      InstanceType: t3.micro
+      SubnetId: !Ref SubnetId
+      Tags: [{Key: Name, Value: inventory-02}, {Key: App, Value: inventory}, {Key: Owner, Value: cloudops-sandbox}, {Key: vep-poc, Value: "true"}]
+
+  AgentReadRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: vep-agent-read
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement: [{Effect: Allow, Principal: {AWS: !Ref GatewayHostRoleArn}, Action: sts:AssumeRole}]
+      Policies:
+        - PolicyName: read-only-sandbox
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [ec2:DescribeInstances, ec2:DescribeInstanceStatus, ec2:DescribeVolumes, cloudwatch:GetMetricStatistics, sts:GetCallerIdentity]
+                Resource: "*"
+              - Effect: Deny
+                Action: ["ec2:Start*", "ec2:Stop*", "ec2:Terminate*", "ec2:Modify*", "ssm:SendCommand", "secretsmanager:*"]
+                Resource: "*"
+
+  ExecutorWriteRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: vep-executor-write
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {AWS: !Ref GatewayHostRoleArn}
+            Action: sts:AssumeRole
+            Condition: {StringEquals: {"sts:RoleSessionName": vep-gateway-write}}
+      Policies:
+        - PolicyName: start-tagged-poc-instances-only
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: ec2:StartInstances
+                Resource: !Sub arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:instance/*
+                Condition:
+                  StringEquals: {"aws:ResourceTag/vep-poc": "true"}
+                  StringNotEquals: {"aws:ResourceTag/vep-do-not-start": "true"}
+              - Effect: Allow
+                Action: sts:GetCallerIdentity
+                Resource: "*"
+
+Outputs:
+  AgentReadRoleArn: {Value: !GetAtt AgentReadRole.Arn}
+  ExecutorWriteRoleArn: {Value: !GetAtt ExecutorWriteRole.Arn}
+  TestInstances: {Value: !Join [", ", [!Ref BillingApi, !Ref Inventory1, !Ref Inventory2]]}
