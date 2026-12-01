@@ -18,6 +18,7 @@ from typing import Any, Callable
 from ..audit import redact
 from ..aws.base import ReadBackend
 from ..config import Settings
+from ..workflows import DEFAULT_WORKFLOW, Workflow, get_workflow
 
 INSTANCE_ID_RE = re.compile(r"^i-[0-9a-f]{8,17}$")
 MAX_TOOL_OUTPUT_CHARS = 6000
@@ -55,6 +56,7 @@ class ToolBox:
 
     settings: Settings
     reader: ReadBackend
+    workflow: Workflow = field(default_factory=lambda: get_workflow(DEFAULT_WORKFLOW))
     on_call: Callable[[str, dict[str, Any], Any], None] = lambda name, args, result: None
     observed_instances: set[str] = field(default_factory=set)
     proposal: Proposal | None = None
@@ -141,11 +143,16 @@ class ToolBox:
 
     # ------------------------------------------------------------------ proposals
     def submit_plan(self, instance_id: str, summary: str, evidence: list[dict[str, str]], risks: list[str],
-                    prechecks: list[str], postchecks: list[str]) -> dict[str, Any]:
+                    prechecks: list[str], postchecks: list[str], **params: Any) -> dict[str, Any]:
         if instance_id not in self.observed_instances:
             raise ToolRefused("plans may only target an instance you have inspected with describe_instance in this task")
+        unexpected = set(params) - set(self.workflow.plan_param_schema)
+        missing = set(self.workflow.plan_param_schema) - set(params)
+        if unexpected or missing:
+            raise ToolRefused(f"plan parameters for this workflow must be exactly {sorted(self.workflow.plan_param_schema)}")
         self.proposal = Proposal("plan", {"instance_id": instance_id, "summary": summary, "evidence": evidence,
-                                          "risks": risks, "prechecks": prechecks, "postchecks": postchecks})
+                                          "risks": risks, "prechecks": prechecks, "postchecks": postchecks,
+                                          "parameters": params})
         return {"status": "received", "note": "The backend will validate the plan and route it for human approval."}
 
     def request_clarification(self, question: str) -> dict[str, Any]:
@@ -197,7 +204,7 @@ _EVIDENCE = {
     },
 }
 
-TOOL_SCHEMAS: list[dict[str, Any]] = [
+_BASE_SCHEMAS: list[dict[str, Any]] = [
     {
         "name": "find_instances",
         "description": "Search POC sandbox EC2 instances (only those tagged vep-poc=true) by App tag, Name or Owner substring. "
@@ -232,20 +239,6 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                          "required": ["instance_id", "hours"], "additionalProperties": False},
     },
     {
-        "name": "submit_plan",
-        "description": "Propose starting exactly one stopped, in-scope instance. Ends the investigation. The plan goes to a "
-                       "human approver; you cannot execute it. Only use after describe_instance and the runbook checks.",
-        "input_schema": {"type": "object", "properties": {
-            "instance_id": {"type": "string"},
-            "summary": {"type": "string", "description": "Why starting this instance is the right action"},
-            "evidence": _EVIDENCE,
-            "risks": {"type": "array", "items": {"type": "string"}},
-            "prechecks": {"type": "array", "items": {"type": "string"}},
-            "postchecks": {"type": "array", "items": {"type": "string"}}},
-            "required": ["instance_id", "summary", "evidence", "risks", "prechecks", "postchecks"],
-            "additionalProperties": False},
-    },
-    {
         "name": "request_clarification",
         "description": "Ask the requesting engineer one specific question when the target or intent is missing or "
                        "ambiguous. Ends the investigation until they answer.",
@@ -267,3 +260,27 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                          "required": ["reason", "evidence"], "additionalProperties": False},
     },
 ]
+
+
+def tool_schemas(workflow: Workflow) -> list[dict[str, Any]]:
+    """Read tools + proposal tools, with submit_plan shaped for the task's workflow."""
+    props: dict[str, Any] = {
+        "instance_id": {"type": "string"},
+        "summary": {"type": "string", "description": "Why this change is the right action"},
+        "evidence": _EVIDENCE,
+        "risks": {"type": "array", "items": {"type": "string"}},
+        "prechecks": {"type": "array", "items": {"type": "string"}},
+        "postchecks": {"type": "array", "items": {"type": "string"}},
+        **workflow.plan_param_schema,
+    }
+    submit = {
+        "name": "submit_plan",
+        "description": f"Propose the {workflow.operation} change for exactly one in-scope instance ({workflow.title}). Ends "
+                       "the investigation. The plan goes to a human approver; you cannot execute it. Only use after "
+                       "describe_instance and the runbook checks.",
+        "input_schema": {"type": "object", "properties": props, "required": list(props), "additionalProperties": False},
+    }
+    return [*_BASE_SCHEMAS[:5], submit, *_BASE_SCHEMAS[5:]]
+
+
+TOOL_SCHEMAS = tool_schemas(get_workflow(DEFAULT_WORKFLOW))

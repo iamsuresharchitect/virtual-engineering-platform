@@ -72,7 +72,10 @@ def create_app(platform: Platform) -> FastAPI:
 
     def render(request: Request, name: str, **ctx: Any) -> HTMLResponse:
         s = session(request)
-        ctx.update(request=request, user=s[0] if s else None, csrf=csrf_token(request), settings=platform.settings,
+        from ..workflows import REGISTRY
+
+        ctx.update(workflows=[REGISTRY[w] for w in platform.settings.enabled_workflows], registry=REGISTRY,
+                   request=request, user=s[0] if s else None, csrf=csrf_token(request), settings=platform.settings,
                    kill_switch=platform.gateway.kill_switch_on(), brain=platform.brain.name, TaskState=TaskState)
         return TEMPLATES.TemplateResponse(request, name, ctx)
 
@@ -120,12 +123,14 @@ def create_app(platform: Platform) -> FastAPI:
 
     @app.post("/tasks")
     def create(request: Request, background: BackgroundTasks, csrf: str = Form(...), request_text: str = Form(...),
-               instance_id: str = Form(""), app_tag: str = Form(""), urgency: str = Form("normal")):
+               instance_id: str = Form(""), app_tag: str = Form(""), urgency: str = Form("normal"),
+               workflow: str = Form("restore-stopped-sandbox-server"), target_instance_type: str = Form("")):
         user, _ = require(request, csrf)
         try:
             task = platform.create_task(user.username, {
                 "request": request_text, "instance_id": instance_id.strip() or None, "app_tag": app_tag.strip() or None,
-                "urgency": urgency, "account_id": platform.settings.sandbox_account_id, "region": platform.settings.region})
+                "urgency": urgency, "workflow": workflow, "target_instance_type": target_instance_type.strip() or None,
+                "account_id": platform.settings.sandbox_account_id, "region": platform.settings.region})
         except (IntakeRejected, NotAllowed) as exc:
             return RedirectResponse(f"/?error={exc}", status_code=303)
         background.add_task(run_investigation, task.id)

@@ -133,3 +133,22 @@ class BotoWrite:
             "previous_state": change["PreviousState"]["Name"],
             "current_state": change["CurrentState"]["Name"],
         }
+
+    def stop_instance(self, instance_id: str) -> dict[str, Any]:
+        resp = self._call(self.ec2.stop_instances, InstanceIds=[instance_id])
+        change = resp["StoppingInstances"][0]
+        return {"request_id": resp["ResponseMetadata"].get("RequestId"),
+                "previous_state": change["PreviousState"]["Name"], "current_state": change["CurrentState"]["Name"]}
+
+    def modify_instance_type(self, instance_id: str, instance_type: str) -> dict[str, Any]:
+        resp = self._call(self.ec2.modify_instance_attribute, InstanceId=instance_id, InstanceType={"Value": instance_type})
+        return {"request_id": resp["ResponseMetadata"].get("RequestId")}
+
+    @staticmethod
+    def _call(fn, **kwargs):
+        from botocore.exceptions import ConnectionError as BotoConnErr, ReadTimeoutError
+
+        try:
+            return fn(**kwargs)
+        except (BotoConnErr, ReadTimeoutError) as exc:
+            raise AmbiguousWriteOutcome(str(exc)) from exc

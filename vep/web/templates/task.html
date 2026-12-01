@@ -4,6 +4,7 @@
 <h1>{{ task.id }} <span class="chip s-{{ task.state.value }}">{{ task.state.value }}</span></h1>
 <div class="grid2">
 <div class="card"><h2>Request</h2>
+<p class="muted">{{ registry[task.workflow].title if task.workflow in registry else task.workflow }}</p>
 <p>{{ task.input.request }}</p>
 <p class="muted">Requested by <b>{{ task.requester }}</b> · {{ task.created_at.strftime('%Y-%m-%d %H:%M') }} UTC · urgency {{ task.input.urgency }}
 {% if task.input.instance_id %} · instance {{ task.input.instance_id }}{% endif %}{% if task.input.app_tag %} · app {{ task.input.app_tag }}{% endif %}</p>
@@ -24,7 +25,7 @@
 <p>Review the exact plan below. Your approval is bound to plan version {{ plan_version }} and is valid for {{ settings.approval_validity_minutes }} minutes.</p>
 <form method="post" action="/tasks/{{ task.id }}/decision"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="plan_hash" value="{{ plan_hash }}">
 <label>Comment (optional)</label><input name="comment">
-<p class="row"><button name="decision" value="approve">Approve StartInstances</button><button class="danger" name="decision" value="reject">Reject</button></p></form>
+<p class="row"><button name="decision" value="approve">Approve {{ plan.operation }}</button><button class="danger" name="decision" value="reject">Reject</button></p></form>
 {% else %}<p class="muted">Waiting for an approver other than the requester.</p>{% endif %}
 {% elif task.state == TaskState.APPROVED %}
 <p>Approved. The policy gateway re-checks approval, plan hash, target and live state immediately before the single write.</p>
@@ -34,6 +35,7 @@
 
 {% if plan %}<div class="card"><h2>Plan v{{ plan_version }}</h2>
 <p><b>{{ plan.operation }}</b> on <span class="mono">{{ plan.instance_id }}</span> in {{ plan.account_id }} / {{ plan.region }}</p>
+{% if plan.parameters %}<p class="mono">{% for k, v in plan.parameters.items() %}{{ k }}={{ v }} {% endfor %}</p>{% endif %}
 <p>{{ plan.summary }}</p>
 <div class="grid2">
 <div><h3>Evidence</h3><ul>{% for e in plan.evidence %}<li>{{ e.fact }} <span class="muted">({{ e.source }})</span></li>{% endfor %}</ul></div>

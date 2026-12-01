@@ -9,10 +9,10 @@ from __future__ import annotations
 from typing import Any
 
 from ..knowledge import KnowledgePack
-from .tools import TOOL_SCHEMAS, ToolBox
+from .tools import ToolBox, tool_schemas
 
-SYSTEM_PROMPT = """You are the Virtual CloudOps Engineer, a supervised AI engineer working one workflow: \
-"Restore a stopped sandbox server" in an isolated, non-production AWS sandbox.
+SYSTEM_PROMPT = """You are the Virtual CloudOps Engineer, a supervised AI engineer working approved workflows \
+in an isolated, non-production AWS sandbox. Each task belongs to exactly one workflow, named below.
 
 How you work:
 - An engineer assigned you a task. Investigate with the read-only tools, then end with exactly one of: \
@@ -73,12 +73,12 @@ class ClaudeBrain:
         self.effort = effort
         self.fallbacks = fallbacks
 
-    def _create(self, system: list[dict[str, Any]], messages: list[dict[str, Any]]):
+    def _create(self, system: list[dict[str, Any]], messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None):
         kwargs: dict[str, Any] = dict(
             model=self.model,
             max_tokens=16000,
             system=system,
-            tools=[{**t, "strict": True} for t in TOOL_SCHEMAS],
+            tools=[{**t, "strict": True} for t in (tools or [])],
             thinking={"type": "adaptive", "display": "summarized"},
             output_config={"effort": self.effort},
             messages=messages,
@@ -89,8 +89,10 @@ class ClaudeBrain:
         return self.client.messages.create(**kwargs)
 
     def run(self, toolbox: ToolBox, context: dict[str, Any]) -> None:
+        workflow = context["workflow"]
+        tools = tool_schemas(workflow)
         system = [
-            {"type": "text", "text": SYSTEM_PROMPT},
+            {"type": "text", "text": SYSTEM_PROMPT + f"\n\nThis task's workflow: {workflow.title}. {workflow.agent_brief}"},
             {"type": "text", "text": _reference_block(self.knowledge, context["runbook_version"]),
              "cache_control": {"type": "ephemeral"}},
         ]
@@ -100,7 +102,7 @@ class ClaudeBrain:
 
         for _turn in range(self.max_turns):
             try:
-                response = self._create(system, messages)
+                response = self._create(system, messages, tools)
             except self.anthropic.APIStatusError as exc:
                 toolbox.escalate(reason=f"Model API error {exc.status_code}; investigation stopped for a human.", evidence=[])
                 trace("model_error", {"status": exc.status_code, "request_id": getattr(exc, "request_id", None)})

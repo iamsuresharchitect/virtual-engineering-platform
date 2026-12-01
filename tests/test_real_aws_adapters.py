@@ -51,3 +51,30 @@ def test_boto_read_and_write_end_to_end(aws, tmp_path, users, clock):
     # untagged instance is invisible to the agent
     t2 = p.investigate(p.create_task("alice", {"request": f"start {aws['prod']}"}).id)
     assert t2.state == TaskState.ESCALATED
+
+
+def test_boto_resize_end_to_end(aws, tmp_path, users, clock):
+    from vep.agent.heuristic_brain import HeuristicBrain
+    from vep.aws.real import BotoRead, BotoWrite
+    from vep.config import load_settings
+    from vep.models import TaskState
+    from vep.service import Platform
+    from vep.store import Store
+
+    ec2 = boto3.client("ec2", region_name="us-east-1")
+    ec2.start_instances(InstanceIds=[aws["poc"]])
+    reader = BotoRead("us-east-1")
+    settings = load_settings(config_file=tmp_path / "none.json", data_dir=tmp_path / "d", users_file=tmp_path / "users.json",
+                             sandbox_account_id=reader.caller_account(), aws_mode="aws", postcheck_timeout_seconds=0.0,
+                             postcheck_poll_seconds=0.0)
+    p = Platform(settings=settings, store=Store(settings.db_path), users=users, reader=reader,
+                 writer_factory=lambda: BotoWrite("us-east-1", role_arn=None), brain=HeuristicBrain(), clock=clock,
+                 sleep=lambda s: None)
+    t = p.investigate(p.create_task("alice", {"request": "resize billing-api to t3.medium",
+                                              "workflow": "resize-sandbox-instance"}).id)
+    assert t.state == TaskState.AWAITING_APPROVAL, t.outcome
+    p.decide(t.id, "bob", True, clock())
+    result = p.execute(t.id, "alice")
+    assert result.executed, p.store.get_task(t.id).outcome
+    inst = ec2.describe_instances(InstanceIds=[aws["poc"]])["Reservations"][0]["Instances"][0]
+    assert inst["InstanceType"] == "t3.medium"

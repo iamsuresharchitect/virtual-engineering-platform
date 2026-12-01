@@ -21,9 +21,10 @@ class Settings:
     target_tag_value: str = "true"
     do_not_start_tag_key: str = "vep-do-not-start"
 
-    # The single allowlisted write for the pilot workflow
-    workflow: str = "restore-stopped-sandbox-server"
-    allowed_write_operations: tuple[str, ...] = ("StartInstances",)
+    # Workflows the platform will accept. Each one is a module in vep/workflows.
+    enabled_workflows: tuple[str, ...] = ("restore-stopped-sandbox-server", "resize-sandbox-instance")
+    # Instance types the resize workflow may change to (gateway and IAM both enforce this)
+    allowed_instance_types: tuple[str, ...] = ("t3.micro", "t3.small", "t3.medium", "t3.large")
 
     # AWS access: "simulated" (built-in fake sandbox) or "aws" (real sandbox account)
     aws_mode: str = "simulated"
@@ -81,6 +82,8 @@ def load_settings(config_file: str | os.PathLike | None = None, **overrides) -> 
         "VEP_DATA_DIR": "data_dir",
         "VEP_USERS_FILE": "users_file",
         "VEP_APPROVAL_VALIDITY_MINUTES": "approval_validity_minutes",
+        "VEP_ENABLED_WORKFLOWS": "enabled_workflows",
+        "VEP_ALLOWED_INSTANCE_TYPES": "allowed_instance_types",
     }
     for env, key in env_map.items():
         if os.environ.get(env):
@@ -91,14 +94,19 @@ def load_settings(config_file: str | os.PathLike | None = None, **overrides) -> 
             values[key] = Path(values[key])
     if "approval_validity_minutes" in values:
         values["approval_validity_minutes"] = int(values["approval_validity_minutes"])
-    if "allowed_write_operations" in values:
-        values["allowed_write_operations"] = tuple(values["allowed_write_operations"])
+    for key in ("enabled_workflows", "allowed_instance_types"):
+        if key in values and isinstance(values[key], (list, str)):
+            v = values[key]
+            values[key] = tuple(v.split(",") if isinstance(v, str) else v)
     data_dir = values.get("data_dir", Settings.data_dir)
     if not values.get("approval_signing_key"):
         values["approval_signing_key"] = _signing_key(Path(data_dir))
     s = Settings(**values)
     if s.aws_mode not in ("simulated", "aws"):
         raise ValueError("aws_mode must be 'simulated' or 'aws'")
-    if set(s.allowed_write_operations) != {"StartInstances"}:
-        raise ValueError("The POC allows exactly one write operation: StartInstances")
+    from .workflows import REGISTRY
+
+    unknown = set(s.enabled_workflows) - set(REGISTRY)
+    if unknown:
+        raise ValueError(f"unknown workflows in enabled_workflows: {sorted(unknown)}")
     return s

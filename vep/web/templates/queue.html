@@ -3,22 +3,25 @@
 {% if user.has('requester') %}
 <div class="card">
 <h2>Assign work to the virtual engineer</h2>
-<p class="muted">Workflow: restore a stopped sandbox server. Describe the problem the way you would to a colleague; the agent investigates read-only and proposes a plan for approval.</p>
+<p class="muted">Pick the workflow and describe the problem the way you would to a colleague. The agent investigates read-only and proposes a plan for approval.</p>
 <form method="post" action="/tasks"><input type="hidden" name="csrf" value="{{ csrf }}">
+<label>Workflow</label><select name="workflow">{% for w in workflows %}<option value="{{ w.id }}">{{ w.title }}</option>{% endfor %}</select>
 <label>Request</label><textarea name="request_text" rows="3" required placeholder="e.g. The billing API in the sandbox has been down since last night, can you bring it back?"></textarea>
 <div class="row">
 <div><label>Instance ID (optional)</label><input name="instance_id" placeholder="i-..."></div>
 <div><label>App tag (optional)</label><input name="app_tag" placeholder="billing-api"></div>
+<div><label>Target instance type (resize only)</label><input name="target_instance_type" placeholder="{{ settings.allowed_instance_types|join(', ') }}"></div>
 <div><label>Urgency</label><select name="urgency"><option>normal</option><option>low</option><option>high</option></select></div>
 </div>
 <p><button>Submit task</button></p></form></div>
 {% endif %}
 <div class="card"><h2>Task queue</h2>
 {% if not tasks %}<p class="muted">No tasks yet.</p>{% else %}
-<table><tr><th>Task</th><th>State</th><th>Request</th><th>Requester</th><th>Updated</th></tr>
+<table><tr><th>Task</th><th>State</th><th>Workflow</th><th>Request</th><th>Requester</th><th>Updated</th></tr>
 {% for t in tasks %}<tr>
 <td><a href="/tasks/{{ t.id }}">{{ t.id }}</a></td>
 <td><span class="chip s-{{ t.state.value }}">{{ t.state.value }}</span></td>
+<td class="muted">{{ registry[t.workflow].title if t.workflow in registry else t.workflow }}</td>
 <td>{{ t.input.request[:90] }}{% if t.input.request|length > 90 %}…{% endif %}</td>
 <td>{{ t.requester }}</td><td class="muted">{{ t.updated_at.strftime('%Y-%m-%d %H:%M') }} UTC</td></tr>{% endfor %}
 </table>{% endif %}</div>

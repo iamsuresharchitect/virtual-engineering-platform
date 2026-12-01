@@ -24,6 +24,7 @@ from .knowledge import KnowledgePack, UnapprovedKnowledge, load_knowledge
 from .lifecycle import transition
 from .models import ApprovalDecision, Evidence, Plan, Task, TaskInput, TaskState, utcnow
 from .store import Store
+from .workflows import UnknownWorkflow, get_workflow
 
 
 class Brain(Protocol):
@@ -74,10 +75,12 @@ class Platform:
             raise IntakeRejected("Only the approved sandbox account is supported in this POC.")
         if inp.region and inp.region != self.settings.region:
             raise IntakeRejected(f"Only region {self.settings.region} is supported in this POC.")
+        if inp.workflow not in self.settings.enabled_workflows:
+            raise IntakeRejected(f"Workflow '{inp.workflow}' is not enabled on this platform.")
         now = self.clock()
         task = Task(
             id=f"T-{self.store.next_task_number():04d}",
-            workflow=self.settings.workflow,
+            workflow=inp.workflow,
             state=TaskState.SUBMITTED,
             requester=requester,
             input=inp,
@@ -98,8 +101,11 @@ class Platform:
         task.brain = self.brain.name
 
         try:
-            knowledge: KnowledgePack = load_knowledge(self.knowledge_dir) if self.knowledge_dir else load_knowledge()
-        except UnapprovedKnowledge as exc:
+            workflow = get_workflow(task.workflow)
+            if task.workflow not in self.settings.enabled_workflows:
+                raise UnknownWorkflow(f"workflow {task.workflow} is disabled")
+            knowledge: KnowledgePack = load_knowledge(self.knowledge_dir, runbook=workflow.runbook_file)
+        except (UnapprovedKnowledge, UnknownWorkflow, FileNotFoundError) as exc:
             task.outcome = f"Missing approved guidance: {exc}"
             self.store.audit(AGENT_IDENTITY, "knowledge.rejected", {"error": str(exc)}, task_id=task.id)
             return transition(self.store, task, TaskState.ESCALATED, AGENT_IDENTITY)
@@ -109,13 +115,14 @@ class Platform:
             self.store.add_trace(task.id, "tool_call", {"tool": name, "args": args, **result})
             self.store.audit(AGENT_IDENTITY, "tool.called", {"tool": name, "args": args, "is_error": result["is_error"]}, task_id=task.id)
 
-        toolbox = ToolBox(settings=self.settings, reader=self.reader, on_call=on_call)
+        toolbox = ToolBox(settings=self.settings, reader=self.reader, workflow=workflow, on_call=on_call)
         context = {
             "task_id": task.id,
             "requester": task.requester,
             "input": task.input.model_dump(),
             "clarifications": [(c["question"], c["answer"]) for c in task.clarifications],
             "runbook_version": runbook_version,
+            "workflow": workflow,
             "trace": lambda kind, body: self.store.add_trace(task.id, kind, body),
         }
         if hasattr(self.brain, "knowledge"):
@@ -149,15 +156,20 @@ class Platform:
             return transition(self.store, task, TaskState.ESCALATED, AGENT_IDENTITY, {"reason": payload["reason"]})
 
         # kind == "plan": the backend, not the model, fills the bound fields and validates the schema.
+        workflow = get_workflow(task.workflow)
         try:
+            found = self.reader.describe_instances(instance_ids=[payload["instance_id"]])
+            if not found:
+                raise ValueError("target instance not found")
+            parameters = workflow.bind_parameters(payload.get("parameters") or {}, found[0], self.settings)
             plan = Plan(
                 task_id=task.id,
-                workflow="restore-stopped-sandbox-server",
-                operation="StartInstances",
+                workflow=workflow.id,
+                operation=workflow.operation,
                 account_id=self.settings.sandbox_account_id,
                 region=self.settings.region,
                 instance_id=payload["instance_id"],
-                parameters={},
+                parameters=parameters,
                 summary=payload["summary"],
                 evidence=[Evidence(**e) for e in payload["evidence"]],
                 runbook_version=runbook_version,
@@ -165,8 +177,8 @@ class Platform:
                 prechecks=payload["prechecks"],
                 postchecks=payload["postchecks"],
             )
-        except (ValidationError, KeyError, TypeError) as exc:
-            task.outcome = f"Agent plan failed schema validation: {exc}"
+        except (ValidationError, KeyError, TypeError, ValueError) as exc:
+            task.outcome = f"Agent plan rejected by the backend: {exc}"
             self.store.audit("service:backend", "plan.rejected", {"error": str(exc)}, task_id=task.id)
             return transition(self.store, task, TaskState.ESCALATED, AGENT_IDENTITY)
         version, plan_hash = self.store.save_plan(plan)

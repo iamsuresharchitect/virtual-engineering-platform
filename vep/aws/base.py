@@ -28,3 +28,9 @@ class WriteBackend(Protocol):
     def start_instance(self, instance_id: str) -> dict[str, Any]:
         """Returns {request_id, previous_state, current_state}. Raises AmbiguousWriteOutcome."""
         ...
+    def stop_instance(self, instance_id: str) -> dict[str, Any]:
+        """Returns {request_id, previous_state, current_state}. Raises AmbiguousWriteOutcome."""
+        ...
+    def modify_instance_type(self, instance_id: str, instance_type: str) -> dict[str, Any]:
+        """Returns {request_id}. Raises AmbiguousWriteOutcome."""
+        ...

@@ -2,7 +2,8 @@ AWSTemplateFormatVersion: "2010-09-09"
 Description: >
   Virtual Engineering Platform POC - tagged test instances for the sandbox account.
   Deploy ONLY in the approved isolated sandbox account. Creates three t3.micro instances
-  (billing-api, inventory x2) tagged vep-poc=true, plus the agent read role and executor write role.
+  (billing-api, inventory x2) tagged vep-poc=true, plus the agent read role and executor write role
+  (start, stop, and resize to allowlisted t3 types, on tagged instances only).
   Stop the instances after creation so the agent has something to restore.
 
 Parameters:
@@ -71,16 +72,24 @@ Resources:
             Action: sts:AssumeRole
             Condition: {StringEquals: {"sts:RoleSessionName": vep-gateway-write}}
       Policies:
-        - PolicyName: start-tagged-poc-instances-only
+        - PolicyName: start-stop-resize-tagged-poc-instances-only
           PolicyDocument:
             Version: "2012-10-17"
             Statement:
               - Effect: Allow
-                Action: ec2:StartInstances
+                Action: [ec2:StartInstances, ec2:StopInstances]
                 Resource: !Sub arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:instance/*
                 Condition:
                   StringEquals: {"aws:ResourceTag/vep-poc": "true"}
                   StringNotEquals: {"aws:ResourceTag/vep-do-not-start": "true"}
+              - Effect: Allow
+                Action: ec2:ModifyInstanceAttribute
+                Resource: !Sub arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:instance/*
+                Condition:
+                  StringEquals: {"aws:ResourceTag/vep-poc": "true"}
+                  StringNotEquals: {"aws:ResourceTag/vep-do-not-start": "true"}
+                  "ForAllValues:StringEquals": {"ec2:Attribute/InstanceType": [t3.micro, t3.small, t3.medium, t3.large]}
+                  "Null": {"ec2:Attribute/InstanceType": "false"}
               - Effect: Allow
                 Action: sts:GetCallerIdentity
                 Resource: "*"

@@ -2,20 +2,32 @@
   "Version": "2012-10-17",
   "Statement": [
     {
-      "Sid": "StartOnlyTaggedPocInstances",
+      "Sid": "StartStopOnlyTaggedPocInstances",
       "Effect": "Allow",
-      "Action": "ec2:StartInstances",
+      "Action": ["ec2:StartInstances", "ec2:StopInstances"],
       "Resource": "arn:aws:ec2:us-east-1:SANDBOX_ACCOUNT_ID:instance/*",
       "Condition": {
         "StringEquals": { "aws:ResourceTag/vep-poc": "true" },
         "StringNotEquals": { "aws:ResourceTag/vep-do-not-start": "true" }
       }
     },
+    {
+      "Sid": "ResizeOnlyToAllowlistedTypes",
+      "Effect": "Allow",
+      "Action": "ec2:ModifyInstanceAttribute",
+      "Resource": "arn:aws:ec2:us-east-1:SANDBOX_ACCOUNT_ID:instance/*",
+      "Condition": {
+        "StringEquals": { "aws:ResourceTag/vep-poc": "true" },
+        "StringNotEquals": { "aws:ResourceTag/vep-do-not-start": "true" },
+        "ForAllValues:StringEquals": { "ec2:Attribute/InstanceType": ["t3.micro", "t3.small", "t3.medium", "t3.large"] },
+        "Null": { "ec2:Attribute/InstanceType": "false" }
+      }
+    },
     { "Sid": "WhoAmI", "Effect": "Allow", "Action": "sts:GetCallerIdentity", "Resource": "*" },
     {
       "Sid": "DenyEverythingElse",
       "Effect": "Deny",
-      "NotAction": ["ec2:StartInstances", "sts:GetCallerIdentity"],
+      "NotAction": ["ec2:StartInstances", "ec2:StopInstances", "ec2:ModifyInstanceAttribute", "sts:GetCallerIdentity"],
       "Resource": "*"
     }
   ]

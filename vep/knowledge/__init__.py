@@ -38,8 +38,8 @@ class KnowledgePack:
     runbook: KnowledgeDoc
 
 
-def load_knowledge(directory: Path | str = DEFAULT_DIR) -> KnowledgePack:
-    d = Path(directory)
+def load_knowledge(directory: Path | str | None = None, runbook: str = "runbook_ec2_start.md") -> KnowledgePack:
+    d = Path(directory or DEFAULT_DIR)
     manifest = json.loads((d / "approved_manifest.json").read_text())["files"]
 
     def load(name: str) -> KnowledgeDoc:
@@ -49,4 +49,4 @@ def load_knowledge(directory: Path | str = DEFAULT_DIR) -> KnowledgePack:
             raise UnapprovedKnowledge(f"{name} does not match its approved version (sha256 {digest[:12]})")
         return KnowledgeDoc(name=name, text=raw.decode(), sha256=digest)
 
-    return KnowledgePack(role_profile=load("role_profile.md"), runbook=load("runbook_ec2_start.md"))
+    return KnowledgePack(role_profile=load("role_profile.md"), runbook=load(runbook))
