@@ -11,17 +11,72 @@
         "cloudwatch:GetMetricStatistics"
       ],
       "Resource": "*",
-      "Condition": { "StringEquals": { "aws:RequestedRegion": "us-east-1" } }
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "us-east-1"
+        }
+      }
     },
-    { "Sid": "WhoAmI", "Effect": "Allow", "Action": "sts:GetCallerIdentity", "Resource": "*" },
+    {
+      "Sid": "SsmInventoryRead",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:DescribeInstanceInformation",
+        "ssm:GetCommandInvocation"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "us-east-1"
+        }
+      }
+    },
+    {
+      "Sid": "OnlyTheReadOnlyStatusDocumentOnTaggedInstances",
+      "Effect": "Allow",
+      "Action": "ssm:SendCommand",
+      "Resource": [
+        "arn:aws:ssm:us-east-1:SANDBOX_ACCOUNT_ID:document/VEP-GetServiceStatus",
+        "arn:aws:ec2:us-east-1:SANDBOX_ACCOUNT_ID:instance/*"
+      ],
+      "Condition": {
+        "StringEqualsIfExists": {
+          "aws:ResourceTag/vep-poc": "true"
+        }
+      }
+    },
+    {
+      "Sid": "WhoAmI",
+      "Effect": "Allow",
+      "Action": "sts:GetCallerIdentity",
+      "Resource": "*"
+    },
     {
       "Sid": "NoWritesNoSecrets",
       "Effect": "Deny",
       "Action": [
-        "ec2:Start*", "ec2:Stop*", "ec2:Terminate*", "ec2:Modify*", "ec2:Create*", "ec2:Delete*",
-        "ssm:SendCommand", "ssm:StartSession", "secretsmanager:*", "kms:Decrypt", "iam:*", "sts:AssumeRole"
+        "ec2:Start*",
+        "ec2:Stop*",
+        "ec2:Terminate*",
+        "ec2:Modify*",
+        "ec2:Create*",
+        "ec2:Delete*",
+        "ssm:StartSession",
+        "secretsmanager:*",
+        "kms:Decrypt",
+        "iam:*",
+        "sts:AssumeRole"
       ],
       "Resource": "*"
+    },
+    {
+      "Sid": "NoOtherDocuments",
+      "Effect": "Deny",
+      "Action": "ssm:SendCommand",
+      "NotResource": [
+        "arn:aws:ssm:us-east-1:SANDBOX_ACCOUNT_ID:document/VEP-GetServiceStatus",
+        "arn:aws:ec2:us-east-1:SANDBOX_ACCOUNT_ID:instance/*"
+      ]
     }
   ]
 }

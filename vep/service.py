@@ -161,7 +161,7 @@ class Platform:
             found = self.reader.describe_instances(instance_ids=[payload["instance_id"]])
             if not found:
                 raise ValueError("target instance not found")
-            parameters = workflow.bind_parameters(payload.get("parameters") or {}, found[0], self.settings)
+            parameters = workflow.bind_parameters(payload.get("parameters") or {}, found[0], self.settings, reader=self.reader)
             plan = Plan(
                 task_id=task.id,
                 workflow=workflow.id,
@@ -177,7 +177,7 @@ class Platform:
                 prechecks=payload["prechecks"],
                 postchecks=payload["postchecks"],
             )
-        except (ValidationError, KeyError, TypeError, ValueError) as exc:
+        except (ValidationError, KeyError, TypeError, ValueError, OSError) as exc:
             task.outcome = f"Agent plan rejected by the backend: {exc}"
             self.store.audit("service:backend", "plan.rejected", {"error": str(exc)}, task_id=task.id)
             return transition(self.store, task, TaskState.ESCALATED, AGENT_IDENTITY)

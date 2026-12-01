@@ -138,7 +138,7 @@ class PolicyGateway:
                 reasons.append(f"target is not tagged {self.s.target_tag_key}={self.s.target_tag_value}")
             if tags.get(self.s.do_not_start_tag_key, "").lower() == "true":
                 reasons.append("target has an owner do-not-start hold")
-            reasons.extend(workflow.prechecks(plan.parameters, inst, self.s))
+            reasons.extend(workflow.prechecks(plan.parameters, inst, self.s, reader=self.reader))
         return reasons, ctx
 
     # ---------------------------------------------------------------- execute

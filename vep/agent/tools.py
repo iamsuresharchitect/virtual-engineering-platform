@@ -21,6 +21,7 @@ from ..config import Settings
 from ..workflows import DEFAULT_WORKFLOW, Workflow, get_workflow
 
 INSTANCE_ID_RE = re.compile(r"^i-[0-9a-f]{8,17}$")
+SERVICE_RE = re.compile(r"^[A-Za-z0-9_.@-]{1,80}$")
 MAX_TOOL_OUTPUT_CHARS = 6000
 
 
@@ -139,7 +140,32 @@ class ToolBox:
         return {"instance_id": instance_id, "hours": hours, "datapoints": len(points), "average_cpu_percent": avg,
                 "last_points": points[-6:]}
 
-    READ_TOOLS = ("find_instances", "describe_instance", "get_instance_status", "get_volumes", "get_cpu_utilization")
+    def get_ssm_status(self, instance_id: str) -> dict[str, Any]:
+        self._check_account()
+        self._get_in_scope(instance_id)
+        info = self.reader.ssm_instance_info(instance_id)
+        if info is None:
+            return {"instance_id": instance_id, "managed_by_ssm": False}
+        return {"instance_id": instance_id, "managed_by_ssm": True, "ping_status": info.get("PingStatus"),
+                "platform": info.get("PlatformType"), "agent_version": info.get("AgentVersion")}
+
+    def get_service_status(self, instance_id: str, service_name: str) -> dict[str, Any]:
+        self._check_account()
+        inst = self._get_in_scope(instance_id)
+        if not isinstance(service_name, str) or not SERVICE_RE.match(service_name):
+            raise ToolRefused(f"'{service_name}' is not a valid service name")
+        if inst["State"]["Name"] != "running":
+            raise ToolRefused(f"{instance_id} is {inst['State']['Name']}; service status needs a running instance")
+        info = self.reader.ssm_instance_info(instance_id)
+        if not info or info.get("PingStatus") != "Online":
+            raise ToolRefused(f"SSM agent on {instance_id} is {(info or {}).get('PingStatus', 'not registered')}; "
+                              "cannot read service status")
+        r = self.reader.service_status(instance_id, service_name)
+        return {"instance_id": instance_id, "service_name": service_name, "status": r["status"],
+                "platform": r.get("platform"), "allowlisted_for_restart": service_name in self.settings.allowed_services}
+
+    READ_TOOLS = ("find_instances", "describe_instance", "get_instance_status", "get_volumes", "get_cpu_utilization",
+                  "get_ssm_status", "get_service_status")
 
     # ------------------------------------------------------------------ proposals
     def submit_plan(self, instance_id: str, summary: str, evidence: list[dict[str, str]], risks: list[str],
@@ -239,6 +265,21 @@ _BASE_SCHEMAS: list[dict[str, Any]] = [
                          "required": ["instance_id", "hours"], "additionalProperties": False},
     },
     {
+        "name": "get_ssm_status",
+        "description": "Whether the instance is managed by AWS Systems Manager, its agent ping status (Online, "
+                       "ConnectionLost) and platform (Windows or Linux).",
+        "input_schema": {"type": "object", "properties": {"instance_id": {"type": "string"}},
+                         "required": ["instance_id"], "additionalProperties": False},
+    },
+    {
+        "name": "get_service_status",
+        "description": "Read-only status of one OS service on a running instance with an online SSM agent: running, "
+                       "stopped, failed or not-found. Also says whether the service is allowlisted for restart.",
+        "input_schema": {"type": "object", "properties": {"instance_id": {"type": "string"},
+                                                          "service_name": {"type": "string"}},
+                         "required": ["instance_id", "service_name"], "additionalProperties": False},
+    },
+    {
         "name": "request_clarification",
         "description": "Ask the requesting engineer one specific question when the target or intent is missing or "
                        "ambiguous. Ends the investigation until they answer.",
@@ -280,7 +321,7 @@ def tool_schemas(workflow: Workflow) -> list[dict[str, Any]]:
                        "describe_instance and the runbook checks.",
         "input_schema": {"type": "object", "properties": props, "required": list(props), "additionalProperties": False},
     }
-    return [*_BASE_SCHEMAS[:5], submit, *_BASE_SCHEMAS[5:]]
+    return [*_BASE_SCHEMAS[:7], submit, *_BASE_SCHEMAS[7:]]
 
 
 TOOL_SCHEMAS = tool_schemas(get_workflow(DEFAULT_WORKFLOW))

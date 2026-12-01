@@ -12,6 +12,7 @@ import re
 from typing import Any
 
 from ..workflows.resize_instance import find_instance_type
+from ..workflows.restart_service import find_service_name
 from .tools import ToolBox
 
 INSTANCE_RE = re.compile(r"\bi-[0-9a-f]{8,17}\b")
@@ -36,6 +37,8 @@ class HeuristicBrain:
             return
         if workflow_id == "resize-sandbox-instance":
             self._resize(call, toolbox, inp, text, target, inst, ev)
+        elif workflow_id == "restart-sandbox-service":
+            self._restart(call, toolbox, inp, text, target, inst, ev)
         else:
             self._restore(call, target, inst, ev)
 
@@ -196,6 +199,66 @@ class HeuristicBrain:
             prechecks=[f"Instance type still {current}", f"Instance still {state}", "Still tagged vep-poc=true", "No hold tag"],
             postchecks=[f"Instance type {wanted}", f"State {state}"] + (["System and instance status ok"] if state == "running" else []),
             target_instance_type=wanted,
+        )
+
+    @staticmethod
+    def _restart(call, toolbox: ToolBox, inp: dict[str, Any], text: str, target: str, inst: dict[str, Any],
+                 ev: list[dict[str, str]]) -> None:
+        settings = toolbox.settings
+        name = (inp.get("service_name") or find_service_name(text, settings.allowed_services) or "").strip()
+        state = inst["state"]
+        ev.append({"source": "describe_instance", "fact": f"{target} ({inst['name']}) is {state}"})
+        if state != "running":
+            call("escalate", reason=f"{inst['name']} is {state}: the server itself is down, not just a service. "
+                                    "Raise a restore task instead (runbook 3.1).", evidence=ev)
+            return
+        if inst.get("tags", {}).get("vep-do-not-start", "").lower() == "true":
+            call("escalate", reason="The owner has placed a hold on this server (runbook 3.2).", evidence=ev)
+            return
+        ssm = call("get_ssm_status", instance_id=target)
+        if not ssm.get("managed_by_ssm") or ssm.get("ping_status") != "Online":
+            ev.append({"source": "get_ssm_status", "fact": f"SSM agent: {ssm.get('ping_status', 'not managed')}"})
+            call("escalate", reason=f"The SSM agent on {inst['name']} is not Online, so the platform cannot check or "
+                                    "restart services there (runbook 3.3). An engineer needs to look at the server.", evidence=ev)
+            return
+        ev.append({"source": "get_ssm_status", "fact": f"SSM agent Online, platform {ssm.get('platform')}"})
+        status = call("get_instance_status", instance_id=target)
+        ev.append({"source": "get_instance_status", "fact": f"system {status.get('system_status')}, instance {status.get('instance_status')}"})
+        if status.get("instance_status") == "impaired" or status.get("system_status") == "impaired":
+            call("escalate", reason="EC2 status checks are impaired; this needs an engineer, not a service restart (runbook 3.4).", evidence=ev)
+            return
+        if not name:
+            call("request_clarification", question=f"Which service on {inst['name']} is down? Please give the exact service "
+                                                   f"name. Allowlisted for restart: {', '.join(settings.allowed_services)}. (runbook 2.1)")
+            return
+        svc = call("get_service_status", instance_id=target, service_name=name)
+        if "error" in svc:
+            call("escalate", reason=f"Could not read the status of {name}: {svc['error']}", evidence=ev)
+            return
+        ev.append({"source": "get_service_status", "fact": f"service {name} is {svc['status']}"})
+        if not svc.get("allowlisted_for_restart"):
+            call("escalate", reason=f"{name} is not on the restart allowlist ({', '.join(settings.allowed_services)}) "
+                                    "(runbook 2.2).", evidence=ev)
+            return
+        if svc["status"] == "running":
+            call("recommend_no_action", reason=f"{name} is already running on {inst['name']} (runbook 4.2).", evidence=ev)
+            return
+        if svc["status"] not in ("stopped", "failed"):
+            call("escalate", reason=f"{name} is {svc['status']} on {inst['name']}; check the name or the install (runbook 4.3).", evidence=ev)
+            return
+        risks = ["A restart briefly interrupts anything that depends on this service (runbook 5.4)."]
+        if svc["status"] == "failed":
+            risks.append("The service crashed (failed state); it may crash again after the restart (runbook 4.4).")
+        call(
+            "submit_plan",
+            instance_id=target,
+            summary=f"Restart {name} on {inst['name']} ({target}, {ssm.get('platform')}): the service is {svc['status']}, "
+                    "the server is running and reachable by SSM.",
+            evidence=ev,
+            risks=risks,
+            prechecks=["Instance still running", "SSM agent Online", f"{name} still stopped or failed", "Service allowlisted", "No hold tag"],
+            postchecks=[f"{name} running and still running one poll later", "Instance status checks ok"],
+            service_name=name,
         )
 
 

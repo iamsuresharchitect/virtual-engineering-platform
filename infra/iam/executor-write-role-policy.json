@@ -4,11 +4,18 @@
     {
       "Sid": "StartStopOnlyTaggedPocInstances",
       "Effect": "Allow",
-      "Action": ["ec2:StartInstances", "ec2:StopInstances"],
+      "Action": [
+        "ec2:StartInstances",
+        "ec2:StopInstances"
+      ],
       "Resource": "arn:aws:ec2:us-east-1:SANDBOX_ACCOUNT_ID:instance/*",
       "Condition": {
-        "StringEquals": { "aws:ResourceTag/vep-poc": "true" },
-        "StringNotEquals": { "aws:ResourceTag/vep-do-not-start": "true" }
+        "StringEquals": {
+          "aws:ResourceTag/vep-poc": "true"
+        },
+        "StringNotEquals": {
+          "aws:ResourceTag/vep-do-not-start": "true"
+        }
       }
     },
     {
@@ -17,18 +24,72 @@
       "Action": "ec2:ModifyInstanceAttribute",
       "Resource": "arn:aws:ec2:us-east-1:SANDBOX_ACCOUNT_ID:instance/*",
       "Condition": {
-        "StringEquals": { "aws:ResourceTag/vep-poc": "true" },
-        "StringNotEquals": { "aws:ResourceTag/vep-do-not-start": "true" },
-        "ForAllValues:StringEquals": { "ec2:Attribute/InstanceType": ["t3.micro", "t3.small", "t3.medium", "t3.large"] },
-        "Null": { "ec2:Attribute/InstanceType": "false" }
+        "StringEquals": {
+          "aws:ResourceTag/vep-poc": "true"
+        },
+        "StringNotEquals": {
+          "aws:ResourceTag/vep-do-not-start": "true"
+        },
+        "ForAllValues:StringEquals": {
+          "ec2:Attribute/InstanceType": [
+            "t3.micro",
+            "t3.small",
+            "t3.medium",
+            "t3.large"
+          ]
+        },
+        "Null": {
+          "ec2:Attribute/InstanceType": "false"
+        }
       }
     },
-    { "Sid": "WhoAmI", "Effect": "Allow", "Action": "sts:GetCallerIdentity", "Resource": "*" },
+    {
+      "Sid": "RestartServiceOnlyViaTheAllowlistedDocument",
+      "Effect": "Allow",
+      "Action": "ssm:SendCommand",
+      "Resource": [
+        "arn:aws:ssm:us-east-1:SANDBOX_ACCOUNT_ID:document/VEP-RestartService",
+        "arn:aws:ec2:us-east-1:SANDBOX_ACCOUNT_ID:instance/*"
+      ],
+      "Condition": {
+        "StringEqualsIfExists": {
+          "aws:ResourceTag/vep-poc": "true"
+        }
+      }
+    },
+    {
+      "Sid": "ReadCommandResult",
+      "Effect": "Allow",
+      "Action": "ssm:GetCommandInvocation",
+      "Resource": "*"
+    },
+    {
+      "Sid": "WhoAmI",
+      "Effect": "Allow",
+      "Action": "sts:GetCallerIdentity",
+      "Resource": "*"
+    },
     {
       "Sid": "DenyEverythingElse",
       "Effect": "Deny",
-      "NotAction": ["ec2:StartInstances", "ec2:StopInstances", "ec2:ModifyInstanceAttribute", "sts:GetCallerIdentity"],
+      "NotAction": [
+        "ec2:StartInstances",
+        "ec2:StopInstances",
+        "ec2:ModifyInstanceAttribute",
+        "sts:GetCallerIdentity",
+        "ssm:SendCommand",
+        "ssm:GetCommandInvocation"
+      ],
       "Resource": "*"
+    },
+    {
+      "Sid": "NoOtherDocuments",
+      "Effect": "Deny",
+      "Action": "ssm:SendCommand",
+      "NotResource": [
+        "arn:aws:ssm:us-east-1:SANDBOX_ACCOUNT_ID:document/VEP-RestartService",
+        "arn:aws:ec2:us-east-1:SANDBOX_ACCOUNT_ID:instance/*"
+      ]
     }
   ]
 }

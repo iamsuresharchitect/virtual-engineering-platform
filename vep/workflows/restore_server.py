@@ -17,7 +17,7 @@ class RestoreStoppedServer(Workflow):
                    "instance, submit a plan for it; otherwise ask, recommend no action, or escalate.")
     plan_param_schema: dict[str, Any] = {}
 
-    def bind_parameters(self, agent_params, instance, settings):
+    def bind_parameters(self, agent_params, instance, settings, reader=None):
         if instance["State"]["Name"] != "stopped":
             raise ValueError(f"instance is {instance['State']['Name']}; this workflow only starts stopped instances")
         return {}
@@ -25,7 +25,7 @@ class RestoreStoppedServer(Workflow):
     def approval_conditions(self, parameters):
         return ["instance must still be in stopped state"]
 
-    def prechecks(self, parameters, instance, settings: Settings):
+    def prechecks(self, parameters, instance, settings: Settings, reader=None):
         reasons = []
         if parameters:
             reasons.append("StartInstances takes no extra parameters in this workflow")

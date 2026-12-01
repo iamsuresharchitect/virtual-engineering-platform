@@ -1,6 +1,6 @@
 # Virtual Engineering Platform (POC)
 
-A governed agentic AI platform for human-led infrastructure operations. This POC delivers **one supervised virtual engineer** working in an **isolated non-production sandbox**. The pilot workflow is "Restore a stopped sandbox server"; a second workflow, "Resize a sandbox instance", shows how new use cases plug into the same governance. See `docs/ADDING_A_WORKFLOW.md`.
+A governed agentic AI platform for human-led infrastructure operations. This POC delivers **one supervised virtual engineer** working in an **isolated non-production sandbox**. The pilot workflow is "Restore a stopped sandbox server"; two more workflows, "Resize a sandbox instance" and "Restart a stopped service on a sandbox server", show how new use cases plug into the same governance. See `docs/ADDING_A_WORKFLOW.md`.
 
 The agent investigates and plans. It cannot change anything. A human approves the exact plan, and a separate policy gateway with no LLM re-checks everything before making one allowlisted, deterministic AWS call.
 
@@ -42,7 +42,7 @@ python -m venv .venv && . .venv/bin/activate
 pip install -e ".[dev]"
 
 pytest -q                     # 55 tests: acceptance scenarios + negative security tests, both workflows
-vep demo --brain heuristic    # runs 14 scenarios (restore + resize) end to end against the simulated sandbox
+vep demo --brain heuristic    # runs 18 scenarios (restore, resize, service restart) end to end against the simulated sandbox
 
 VEP_DEMO_PASSWORD=demo vep init-demo   # users alice (requester), bob (approver), carol (admin)
 vep serve                              # http://127.0.0.1:8000
@@ -89,6 +89,16 @@ The gateway assumes the executor role only at the moment of the write. Both the 
 ## Resize workflow
 
 Pick "Resize a sandbox instance" in the console (or `"workflow": "resize-sandbox-instance"`). The agent resolves the server, asks for the target type if missing, checks the allowlist, state, holds, volumes and CPU, and proposes a plan. The backend binds the current type and state into the plan; the gateway re-checks them right before executing Stop → ModifyInstanceAttribute → Start as one approved sequence. A failed or ambiguous step stops the sequence and escalates with the completed steps listed. Tests: `tests/test_resize.py`.
+
+## Service restart workflow
+
+Pick "Restart a stopped service on a sandbox server" (or `"workflow": "restart-sandbox-service"`, optional `service_name`). The agent resolves the server, checks it is running, that its SSM agent is Online and its status checks are ok, reads the service status, and checks the service is on the allowlist (`allowed_services`). If the service is stopped or failed it proposes one restart; if it is already running, no action; if the server itself is stopped, it escalates (that is the restore workflow).
+
+Only two sandbox-owned SSM documents ever run (`infra/ssm/`):
+- `VEP-GetServiceStatus`: read-only, prints `running | stopped | failed | not-found`. The agent read role may run this document and no other.
+- `VEP-RestartService`: restarts one service. Its `ServiceName` parameter has `allowedValues` = the allowlist, and only the executor role (used by the gateway after a signed approval) may run it.
+
+The backend binds service name, platform and observed status into the approval; the gateway re-reads the service right before the write and blocks if it has recovered, if SSM went offline, or if the allowlist changed. Postchecks: the service is running and still running one poll later (a service that crashes straight back is escalated, never restarted again), plus EC2 status checks. Tests: `tests/test_restart_service.py`.
 
 ## Acceptance scenarios covered
 

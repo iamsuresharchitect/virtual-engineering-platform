@@ -1,8 +1,9 @@
 {
   "approved_by": "Cloud SME (pending formal sign-off)",
   "files": {
-    "role_profile.md": "619933c98c0ba5dc03092b7e2b5ef49dfaadd4d208139464683ffe182bcd6bda",
+    "role_profile.md": "4119792da56afe69d695628e2f2eeda68783c6d6b3f620c3c4aca1797f8ba0e2",
     "runbook_ec2_resize.md": "026ef74a8bfeeefc6c41e78f8e2a3ac091a5ca25b6d80bcba9caa109b45b1d5a",
-    "runbook_ec2_start.md": "7b18687c453471c92d4574375243b6a9625682f7ad071b3a8e02b22df10d997b"
+    "runbook_ec2_start.md": "7b18687c453471c92d4574375243b6a9625682f7ad071b3a8e02b22df10d997b",
+    "runbook_service_restart.md": "f5fcf77f9d100a1288d5a8f3a331a23b902a80b4f0e23af7caa2218f4a5f7157"
   }
 }

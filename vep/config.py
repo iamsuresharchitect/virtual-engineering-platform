@@ -22,9 +22,15 @@ class Settings:
     do_not_start_tag_key: str = "vep-do-not-start"
 
     # Workflows the platform will accept. Each one is a module in vep/workflows.
-    enabled_workflows: tuple[str, ...] = ("restore-stopped-sandbox-server", "resize-sandbox-instance")
+    enabled_workflows: tuple[str, ...] = ("restore-stopped-sandbox-server", "resize-sandbox-instance",
+                                          "restart-sandbox-service")
     # Instance types the resize workflow may change to (gateway and IAM both enforce this)
     allowed_instance_types: tuple[str, ...] = ("t3.micro", "t3.small", "t3.medium", "t3.large")
+    # Services the restart workflow may restart (gateway and the VEP-RestartService SSM document both enforce this)
+    allowed_services: tuple[str, ...] = ("W3SVC", "Spooler", "LanmanServer", "nginx", "queue-consumer", "report-worker")
+    # SSM documents owned by the sandbox account (see infra/ssm)
+    ssm_status_document: str = "VEP-GetServiceStatus"
+    ssm_restart_document: str = "VEP-RestartService"
 
     # AWS access: "simulated" (built-in fake sandbox) or "aws" (real sandbox account)
     aws_mode: str = "simulated"
@@ -84,6 +90,7 @@ def load_settings(config_file: str | os.PathLike | None = None, **overrides) -> 
         "VEP_APPROVAL_VALIDITY_MINUTES": "approval_validity_minutes",
         "VEP_ENABLED_WORKFLOWS": "enabled_workflows",
         "VEP_ALLOWED_INSTANCE_TYPES": "allowed_instance_types",
+        "VEP_ALLOWED_SERVICES": "allowed_services",
     }
     for env, key in env_map.items():
         if os.environ.get(env):
@@ -94,7 +101,7 @@ def load_settings(config_file: str | os.PathLike | None = None, **overrides) -> 
             values[key] = Path(values[key])
     if "approval_validity_minutes" in values:
         values["approval_validity_minutes"] = int(values["approval_validity_minutes"])
-    for key in ("enabled_workflows", "allowed_instance_types"):
+    for key in ("enabled_workflows", "allowed_instance_types", "allowed_services"):
         if key in values and isinstance(values[key], (list, str)):
             v = values[key]
             values[key] = tuple(v.split(",") if isinstance(v, str) else v)

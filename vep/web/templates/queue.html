@@ -11,6 +11,7 @@
 <div><label>Instance ID (optional)</label><input name="instance_id" placeholder="i-..."></div>
 <div><label>App tag (optional)</label><input name="app_tag" placeholder="billing-api"></div>
 <div><label>Target instance type (resize only)</label><input name="target_instance_type" placeholder="{{ settings.allowed_instance_types|join(', ') }}"></div>
+<div><label>Service name (service restart only)</label><input name="service_name" placeholder="{{ settings.allowed_services|join(', ') }}"></div>
 <div><label>Urgency</label><select name="urgency"><option>normal</option><option>low</option><option>high</option></select></div>
 </div>
 <p><button>Submit task</button></p></form></div>

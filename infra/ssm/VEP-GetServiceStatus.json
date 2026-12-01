@@ -1,0 +1,48 @@
+{
+  "schemaVersion": "2.2",
+  "description": "VEP read-only: print the status of one service as running | stopped | failed | not-found. Changes nothing.",
+  "parameters": {
+    "ServiceName": {
+      "type": "String",
+      "description": "Service to inspect",
+      "allowedPattern": "^[A-Za-z0-9_.@-]{1,80}$"
+    }
+  },
+  "mainSteps": [
+    {
+      "action": "aws:runPowerShellScript",
+      "name": "WindowsStatus",
+      "precondition": {
+        "StringEquals": [
+          "platformType",
+          "Windows"
+        ]
+      },
+      "inputs": {
+        "timeoutSeconds": "30",
+        "runCommand": [
+          "$s = Get-Service -Name '{{ ServiceName }}' -ErrorAction SilentlyContinue",
+          "if (-not $s) { 'not-found' } elseif ($s.Status -eq 'Running') { 'running' } else { 'stopped' }"
+        ]
+      }
+    },
+    {
+      "action": "aws:runShellScript",
+      "name": "LinuxStatus",
+      "precondition": {
+        "StringEquals": [
+          "platformType",
+          "Linux"
+        ]
+      },
+      "inputs": {
+        "timeoutSeconds": "30",
+        "runCommand": [
+          "if ! systemctl cat '{{ ServiceName }}' >/dev/null 2>&1; then echo not-found; exit 0; fi",
+          "state=$(systemctl is-active '{{ ServiceName }}' || true)",
+          "case \"$state\" in active) echo running;; failed) echo failed;; *) echo stopped;; esac"
+        ]
+      }
+    }
+  ]
+}
