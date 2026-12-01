@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from ..workflows.resize_instance import find_instance_type
 from .tools import ToolBox
 
 INSTANCE_RE = re.compile(r"\bi-[0-9a-f]{8,17}\b")
@@ -24,7 +25,22 @@ class HeuristicBrain:
         inp = context["input"]
         text = " ".join([inp["request"], *[a for _, a in context.get("clarifications", [])]])
         ev: list[dict[str, str]] = []
+        workflow_id = toolbox.workflow.id
+        target = self._resolve_target(call, inp, text, ev)
+        if target is None:
+            return
+        inst = call("describe_instance", instance_id=target)
+        if "error" in inst:
+            call("escalate", reason=f"Target {target} cannot be acted on: {inst['error']}",
+                 evidence=[{"source": "describe_instance", "fact": inst["error"]}])
+            return
+        if workflow_id == "resize-sandbox-instance":
+            self._resize(call, toolbox, inp, text, target, inst, ev)
+        else:
+            self._restore(call, target, inst, ev)
 
+    @staticmethod
+    def _resolve_target(call, inp: dict[str, Any], text: str, ev: list[dict[str, str]]) -> str | None:
         # 1. Identify the target ----------------------------------------------------
         ids = INSTANCE_RE.findall(text)
         if inp.get("instance_id"):
@@ -32,15 +48,15 @@ class HeuristicBrain:
         ids = list(dict.fromkeys(ids))
         if len(ids) > 1:
             call("request_clarification", question=f"Your request mentions several instances ({', '.join(ids)}). "
-                                                   "This workflow starts one server per task. Which one should I restore?")
-            return
+                                                   "This workflow changes one server per task. Which one do you mean?")
+            return None
         if ids:
             target = ids[0]
         else:
             all_poc = call("find_instances", app="", name="", owner="")
             if "error" in all_poc:
                 call("escalate", reason=f"Could not search the sandbox: {all_poc['error']}", evidence=[])
-                return
+                return None
             wanted = (inp.get("app_tag") or "").lower()
             norm = " " + re.sub(r"[^a-z0-9]+", " ", text.lower()) + " "
 
@@ -48,26 +64,25 @@ class HeuristicBrain:
                 v = re.sub(r"[^a-z0-9]+", " ", (value or "").lower()).strip()
                 return bool(v) and f" {v} " in norm
 
-            matches = [i for i in all_poc["instances"]
-                       if (wanted and wanted == (i["app"] or "").lower())
-                       or (not wanted and (mentioned(i["app"]) or mentioned(i["name"])))]
+            by_name = [i for i in all_poc["instances"] if not wanted and mentioned(i["name"])]
+            matches = by_name or [i for i in all_poc["instances"]
+                                  if (wanted and wanted == (i["app"] or "").lower())
+                                  or (not wanted and mentioned(i["app"]))]
             if not matches:
                 call("request_clarification", question="I could not match your request to a sandbox server. Which instance "
-                                                       "ID, Name or App tag should I restore?")
-                return
+                                                       "ID, Name or App tag do you mean?")
+                return None
             if len(matches) > 1:
                 options = "; ".join(f"{m['instance_id']} ({m['name']}, {m['state']})" for m in matches)
                 call("request_clarification", question=f"More than one server matches: {options}. Which one do you mean?")
-                return
+                return None
             target = matches[0]["instance_id"]
             ev.append({"source": "find_instances", "fact": f"Request resolved to {target} ({matches[0]['name']}, app {matches[0]['app']})"})
+        return target
 
+    @staticmethod
+    def _restore(call, target: str, inst: dict[str, Any], ev: list[dict[str, str]]) -> None:
         # 2. Current state ----------------------------------------------------------
-        inst = call("describe_instance", instance_id=target)
-        if "error" in inst:
-            call("escalate", reason=f"Target {target} cannot be acted on: {inst['error']}",
-                 evidence=[{"source": "describe_instance", "fact": inst["error"]}])
-            return
         state = inst["state"]
         ev.append({"source": "describe_instance", "fact": f"{target} ({inst['name']}) is {state}"})
         if state == "running":
@@ -123,6 +138,64 @@ class HeuristicBrain:
             risks=risks or ["Low: user-initiated stop, healthy volumes."],
             prechecks=["Instance still stopped", "Still tagged vep-poc=true", "No vep-do-not-start tag"],
             postchecks=["State running", "System status ok", "Instance status ok within 5 minutes"],
+        )
+
+
+    @staticmethod
+    def _resize(call, toolbox: ToolBox, inp: dict[str, Any], text: str, target: str, inst: dict[str, Any],
+                ev: list[dict[str, str]]) -> None:
+        settings = toolbox.settings
+        wanted = (inp.get("target_instance_type") or find_instance_type(text) or "").lower()
+        state, current = inst["state"], inst["instance_type"]
+        ev.append({"source": "describe_instance", "fact": f"{target} ({inst['name']}) is {state}, type {current}"})
+        if not wanted:
+            call("request_clarification", question=f"{inst['name']} is currently {current}. Which instance type should it "
+                                                   f"become? Allowed: {', '.join(settings.allowed_instance_types)}. (runbook 2.1)")
+            return
+        if wanted not in settings.allowed_instance_types:
+            call("escalate", reason=f"{wanted} is not on the sandbox allowlist ({', '.join(settings.allowed_instance_types)}) "
+                                    "(runbook 2.2).", evidence=ev)
+            return
+        if wanted == current:
+            call("recommend_no_action", reason=f"{inst['name']} is already {current}; no resize needed (runbook 2.3).", evidence=ev)
+            return
+        if state not in ("running", "stopped"):
+            call("request_clarification", question=f"{target} is {state}. Shall I re-check once it is running or stopped? (runbook 3.1)")
+            return
+        tags = inst.get("tags", {})
+        if tags.get("vep-do-not-start", "").lower() == "true":
+            ev.append({"source": "describe_instance", "fact": "Owner hold tag vep-do-not-start=true"})
+            call("escalate", reason="The owner has placed a hold on this server (runbook 3.2). Confirm with the owner first.", evidence=ev)
+            return
+        vols = call("get_volumes", instance_id=target)
+        bad = [v for v in vols.get("volumes", []) if v["state"] not in ("in-use", "available")]
+        ev.append({"source": "get_volumes", "fact": ", ".join(f"{v['volume_id']} {v['state']}" for v in vols.get("volumes", [])) or "no volumes found"})
+        if bad or not vols.get("volumes"):
+            call("escalate", reason="An attached EBS volume is not healthy; a stop/start could fail (runbook 3.3).", evidence=ev)
+            return
+        risks: list[str] = []
+        if state == "running":
+            cpu = call("get_cpu_utilization", instance_id=target, hours=24)
+            avg = cpu.get("average_cpu_percent")
+            ev.append({"source": "get_cpu_utilization", "fact": f"average CPU {avg}% over 24h"})
+            risks.append("Downtime: the instance is running and will be stopped, resized and started (runbook 4.1).")
+            order = list(settings.allowed_instance_types)
+            smaller = current in order and order.index(wanted) < order.index(current)
+            if avg is not None and smaller and avg > 60:
+                risks.append(f"Downsizing while CPU averages {avg}%; the smaller type may be overloaded (runbook 4.2).")
+            if avg is not None and not smaller and avg < 10:
+                risks.append(f"Upsizing while CPU averages only {avg}%; confirm the reason with the requester (runbook 4.2).")
+        else:
+            risks.append("Instance is stopped; it will be resized and left stopped (runbook 4.1).")
+        call(
+            "submit_plan",
+            instance_id=target,
+            summary=f"Resize {inst['name']} ({target}) from {current} to {wanted}.",
+            evidence=ev,
+            risks=risks,
+            prechecks=[f"Instance type still {current}", f"Instance still {state}", "Still tagged vep-poc=true", "No hold tag"],
+            postchecks=[f"Instance type {wanted}", f"State {state}"] + (["System and instance status ok"] if state == "running" else []),
+            target_instance_type=wanted,
         )
 
 

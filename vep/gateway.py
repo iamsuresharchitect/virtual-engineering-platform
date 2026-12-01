@@ -23,6 +23,7 @@ from .identity import GATEWAY_IDENTITY, UserDirectory
 from .lifecycle import transition
 from .models import ApprovalDecision, TaskState, utcnow
 from .store import Store
+from .workflows import REGISTRY, ExecContext
 
 KILL_SWITCH_KEY = "kill_switch"
 
@@ -109,10 +110,14 @@ class PolicyGateway:
             plan.instance_id, plan.operation, plan.parameters, plan.account_id, plan.region
         ):
             reasons.append("approval is not bound to this target, operation and parameters")
-        if plan.operation not in self.s.allowed_write_operations:
-            reasons.append(f"operation {plan.operation} is not allowlisted")
-        if plan.parameters:
-            reasons.append("StartInstances takes no extra parameters in this workflow")
+        workflow = REGISTRY.get(plan.workflow)
+        ctx["workflow"] = workflow
+        if workflow is None or plan.workflow not in self.s.enabled_workflows:
+            return reasons + [f"workflow {plan.workflow} is not enabled"], ctx
+        if plan.workflow != task.workflow:
+            reasons.append("plan workflow does not match the task's workflow")
+        if plan.operation != workflow.operation:
+            reasons.append(f"operation {plan.operation} is not the allowlisted operation for {workflow.id}")
         if plan.account_id != self.s.sandbox_account_id or plan.region != self.s.region:
             reasons.append("plan targets an account or region outside the sandbox")
 
@@ -133,8 +138,7 @@ class PolicyGateway:
                 reasons.append(f"target is not tagged {self.s.target_tag_key}={self.s.target_tag_value}")
             if tags.get(self.s.do_not_start_tag_key, "").lower() == "true":
                 reasons.append("target has an owner do-not-start hold")
-            if inst["State"]["Name"] != "stopped":
-                reasons.append(f"target is {inst['State']['Name']}, approval condition requires stopped")
+            reasons.extend(workflow.prechecks(plan.parameters, inst, self.s))
         return reasons, ctx
 
     # ---------------------------------------------------------------- execute
@@ -163,63 +167,59 @@ class PolicyGateway:
                 transition(self.store, task, target, GATEWAY_IDENTITY, {"reasons": reasons})
             return GatewayResult(False, task.state, reasons)
 
-        plan, approval = ctx["plan"], ctx["approval"]
+        plan, approval, workflow = ctx["plan"], ctx["approval"], ctx["workflow"]
         self.store.audit(GATEWAY_IDENTITY, "policy.allowed", {
             "approval_id": approval.id, "plan_hash": ctx["plan_hash"], "resource_id": plan.instance_id,
-            "operation": plan.operation, "triggered_by": triggered_by}, task_id=task_id)
+            "operation": plan.operation, "parameters": plan.parameters, "triggered_by": triggered_by}, task_id=task_id)
         transition(self.store, task, TaskState.EXECUTING, GATEWAY_IDENTITY)
 
+        exec_ctx: ExecContext | None = None
         try:
             writer = self.writer_factory()
             if writer.caller_account() != self.s.sandbox_account_id:
                 raise PermissionError("write identity is not in the sandbox account")
-            result = writer.start_instance(plan.instance_id)
+            exec_ctx = ExecContext(settings=self.s, reader=self.reader, writer=writer, sleep=self.sleep,
+                                   audit=lambda kind, detail: self.store.audit(
+                                       GATEWAY_IDENTITY, kind, {**detail, "approval_id": approval.id}, task_id=task_id))
+            workflow.execute(plan.instance_id, plan.parameters, exec_ctx)
         except AmbiguousWriteOutcome as exc:
-            self.store.audit(GATEWAY_IDENTITY, "write.ambiguous", {"error": str(exc)}, task_id=task_id)
-            task.outcome = "Write outcome unknown; not retried. Engineer must verify the instance manually."
+            done = self._steps_text(exec_ctx)
+            self.store.audit(GATEWAY_IDENTITY, "write.ambiguous", {"error": str(exc), "completed_steps": done}, task_id=task_id)
+            task.outcome = (f"Write outcome unknown; not retried. Completed steps before it: {done or 'none'}. "
+                            "Engineer must verify the instance manually.")
             transition(self.store, task, TaskState.ESCALATED, GATEWAY_IDENTITY)
             return GatewayResult(False, task.state, ["ambiguous write outcome"])
-        except Exception as exc:  # noqa: BLE001 - a definite failure: nothing changed
-            self.store.audit(GATEWAY_IDENTITY, "write.failed", {"error": f"{type(exc).__name__}: {exc}"}, task_id=task_id)
-            task.outcome = f"StartInstances was refused: {exc}"
+        except Exception as exc:  # noqa: BLE001 - a definite failure; stop the sequence
+            done = self._steps_text(exec_ctx)
+            self.store.audit(GATEWAY_IDENTITY, "write.failed",
+                             {"error": f"{type(exc).__name__}: {exc}", "completed_steps": done}, task_id=task_id)
+            if exec_ctx and exec_ctx.steps:
+                task.outcome = (f"{plan.operation} stopped part-way: {exc}. Completed steps: {done}. "
+                                "No automatic rollback; engineer to decide the next action.")
+                transition(self.store, task, TaskState.ESCALATED, GATEWAY_IDENTITY)
+                return GatewayResult(True, task.state, [str(exc)], exec_ctx.steps[-1].request_id)
+            task.outcome = f"{plan.operation} was refused: {exc}"
             transition(self.store, task, TaskState.FAILED, GATEWAY_IDENTITY)
             return GatewayResult(False, task.state, [str(exc)])
 
-        self.store.audit(GATEWAY_IDENTITY, "write.executed", {
-            "operation": "StartInstances", "resource_id": plan.instance_id, "aws_request_id": result["request_id"],
-            "previous_state": result["previous_state"], "current_state": result["current_state"],
-            "approval_id": approval.id}, task_id=task_id)
-        transition(self.store, task, TaskState.VALIDATING, GATEWAY_IDENTITY, {"aws_request_id": result["request_id"]})
-
-        checks, ok = self._postchecks(plan.instance_id)
+        request_ids = [s.request_id for s in exec_ctx.steps]
+        transition(self.store, task, TaskState.VALIDATING, GATEWAY_IDENTITY, {"aws_request_ids": request_ids})
+        checks = workflow.postchecks(plan.instance_id, plan.parameters, exec_ctx)
+        ok = all(c["passed"] for c in checks)
         self.store.audit(GATEWAY_IDENTITY, "postchecks.completed", {"passed": ok, "checks": checks}, task_id=task_id)
+        ids = ", ".join(r for r in request_ids if r)
         if ok:
-            task.outcome = f"{plan.instance_id} started and passed all postchecks (AWS request {result['request_id']})."
+            task.outcome = f"{plan.operation} on {plan.instance_id} completed and passed all postchecks (AWS requests {ids})."
             transition(self.store, task, TaskState.COMPLETED, GATEWAY_IDENTITY)
         else:
             failed = [c["name"] for c in checks if not c["passed"]]
-            task.outcome = (f"Start was issued (AWS request {result['request_id']}) but postchecks failed: "
+            task.outcome = (f"{plan.operation} was issued (AWS requests {ids}) but postchecks failed: "
                             f"{', '.join(failed)}. Not declared successful; no automatic rollback. Engineer to investigate.")
             transition(self.store, task, TaskState.ESCALATED, GATEWAY_IDENTITY, {"failed_postchecks": failed})
-        return GatewayResult(True, task.state, [], result["request_id"], checks)
+        return GatewayResult(True, task.state, [], request_ids[-1] if request_ids else None, checks)
 
-    def _postchecks(self, instance_id: str) -> tuple[list[dict[str, Any]], bool]:
-        deadline = time.monotonic() + self.s.postcheck_timeout_seconds
-        last: dict[str, Any] = {}
-        while True:
-            inst = self.reader.describe_instances(instance_ids=[instance_id])
-            state = inst[0]["State"]["Name"] if inst else "unknown"
-            statuses = self.reader.describe_instance_status([instance_id]) if state == "running" else []
-            sys_s = statuses[0]["SystemStatus"]["Status"] if statuses else "not-reported"
-            ins_s = statuses[0]["InstanceStatus"]["Status"] if statuses else "not-reported"
-            last = {"state": state, "system": sys_s, "instance": ins_s}
-            settled = state == "running" and sys_s not in ("initializing", "not-reported") and ins_s not in ("initializing", "not-reported")
-            if settled or time.monotonic() >= deadline:
-                break
-            self.sleep(self.s.postcheck_poll_seconds)
-        checks = [
-            {"name": "state running", "observed": last["state"], "passed": last["state"] == "running"},
-            {"name": "system status ok", "observed": last["system"], "passed": last["system"] == "ok"},
-            {"name": "instance status ok", "observed": last["instance"], "passed": last["instance"] == "ok"},
-        ]
-        return checks, all(c["passed"] for c in checks)
+    @staticmethod
+    def _steps_text(exec_ctx: ExecContext | None) -> str:
+        if not exec_ctx:
+            return ""
+        return "; ".join(f"{s.operation} ({s.request_id})" for s in exec_ctx.steps)

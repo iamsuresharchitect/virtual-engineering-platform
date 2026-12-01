@@ -51,6 +51,8 @@ class TaskInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     request: str = Field(min_length=3, max_length=4000)
+    workflow: str = "restore-stopped-sandbox-server"
+    target_instance_type: str | None = None
     account_id: str | None = None
     region: str | None = None
     app_tag: str | None = None
@@ -87,8 +89,8 @@ class Plan(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     task_id: str
-    workflow: Literal["restore-stopped-sandbox-server"]
-    operation: Literal["StartInstances"]
+    workflow: str
+    operation: str
     account_id: str
     region: str
     instance_id: str = Field(pattern=r"^i-[0-9a-f]{8,17}$")

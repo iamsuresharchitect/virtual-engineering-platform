@@ -1,6 +1,6 @@
 # Virtual Engineering Platform (POC)
 
-A governed agentic AI platform for human-led infrastructure operations. This POC delivers **one supervised virtual engineer** working **one AWS pilot workflow**, "Restore a stopped sandbox server", in an **isolated non-production sandbox**.
+A governed agentic AI platform for human-led infrastructure operations. This POC delivers **one supervised virtual engineer** working in an **isolated non-production sandbox**. The pilot workflow is "Restore a stopped sandbox server"; a second workflow, "Resize a sandbox instance", shows how new use cases plug into the same governance. See `docs/ADDING_A_WORKFLOW.md`.
 
 The agent investigates and plans. It cannot change anything. A human approves the exact plan, and a separate policy gateway with no LLM re-checks everything before making one allowlisted, deterministic AWS call.
 
@@ -25,6 +25,7 @@ Engineer ──► Console ──► Task backend (state machine, SQLite) ──
 | Component | Where | What it guarantees |
 |---|---|---|
 | Console | `vep/web/` | Manual intake, queue, clarification, plan review, approval, execution history, audit view, kill switch |
+| Workflows | `vep/workflows/` | One module per use case: plan parameters, bound facts, gateway prechecks, write sequence, postchecks |
 | Task backend | `vep/service.py`, `vep/state_machine.py` | Owns every state change: Submitted → Investigating / Clarification Needed → Plan Ready → Awaiting Approval → Approved / Rejected / Expired → Executing → Validating → Completed / Escalated (plus No Action Needed, Failed) |
 | Agent | `vep/agent/` | Claude with typed read tools and four proposal tools; cites the pinned runbook; never holds a write path or credentials |
 | Knowledge | `vep/knowledge/` | Role profile + runbook, loaded only if their sha256 matches `approved_manifest.json` |
@@ -40,8 +41,8 @@ Engineer ──► Console ──► Task backend (state machine, SQLite) ──
 python -m venv .venv && . .venv/bin/activate
 pip install -e ".[dev]"
 
-pytest -q                     # 40 tests: acceptance scenarios + negative security tests
-vep demo --brain heuristic    # runs the 10 design scenarios end to end against the simulated sandbox
+pytest -q                     # 55 tests: acceptance scenarios + negative security tests, both workflows
+vep demo --brain heuristic    # runs 14 scenarios (restore + resize) end to end against the simulated sandbox
 
 VEP_DEMO_PASSWORD=demo vep init-demo   # users alice (requester), bob (approver), carol (admin)
 vep serve                              # http://127.0.0.1:8000
@@ -84,6 +85,10 @@ vep serve
 The gateway assumes the executor role only at the moment of the write. Both the gateway and IAM must allow it: the executor role can start only instances tagged `vep-poc=true` without `vep-do-not-start=true`.
 
 `tests/test_real_aws_adapters.py` runs the real boto3 adapters end to end against moto.
+
+## Resize workflow
+
+Pick "Resize a sandbox instance" in the console (or `"workflow": "resize-sandbox-instance"`). The agent resolves the server, asks for the target type if missing, checks the allowlist, state, holds, volumes and CPU, and proposes a plan. The backend binds the current type and state into the plan; the gateway re-checks them right before executing Stop → ModifyInstanceAttribute → Start as one approved sequence. A failed or ambiguous step stops the sequence and escalates with the completed steps listed. Tests: `tests/test_resize.py`.
 
 ## Acceptance scenarios covered
 

@@ -14,6 +14,7 @@ from datetime import datetime, timedelta
 from .identity import UserDirectory
 from .models import ApprovalDecision, ApprovalRecord, TaskState, utcnow
 from .store import Store
+from .workflows import get_workflow
 
 
 class ApprovalError(Exception):
@@ -69,8 +70,9 @@ class ApprovalService:
             comment=comment,
             decided_at=now,
             valid_until=now + self.validity,
-            conditions=["instance must still be in stopped state", "instance must still be tagged vep-poc=true",
-                        "no vep-do-not-start tag", f"plan version {version} unchanged"],
+            conditions=[*get_workflow(plan.workflow).approval_conditions(plan.parameters),
+                        "instance must still be tagged vep-poc=true", "no vep-do-not-start tag",
+                        f"plan version {version} unchanged"],
         )
         record.signature = sign(record, self._key)
         self.store.insert_approval(record)

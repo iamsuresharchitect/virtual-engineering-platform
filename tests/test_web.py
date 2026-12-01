@@ -31,7 +31,7 @@ def test_console_end_to_end(platform):
     task_id = re.search(r"/tasks/(T-\d+)", str(r.url)).group(1)
     page = alice.get(f"/tasks/{task_id}")
     assert "Awaiting Approval" in page.text and "StartInstances" in page.text
-    assert "Approve StartInstances" not in page.text  # requester cannot approve
+    assert "Approve StartInstances" not in page.text and "Approve ResizeInstance" not in page.text  # requester cannot approve
 
     # CSRF is enforced
     assert alice.post(f"/tasks/{task_id}/execute", data={"csrf": "bad"}).status_code == 403

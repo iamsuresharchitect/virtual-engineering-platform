@@ -34,7 +34,8 @@ def _inst(iid, name, app, state, *, tags=None, reason="", reason_code=None, vols
         "LaunchTime": "2026-11-01T09:00:00+00:00",
         "Placement": {"AvailabilityZone": "us-east-1a"},
         "Volumes": vols or [f"vol-{iid[2:]}"],
-        "_start_behavior": start_behavior,  # ok | impaired | ambiguous | insufficient_capacity
+        "_start_behavior": start_behavior,  # ok | impaired | ambiguous
+        "_stop_behavior": "ok",  # ok | stuck | ambiguous
     }
 
 
@@ -66,6 +67,9 @@ def default_world() -> dict[str, Any]:
         _inst("i-0a1b2c3d4e5f60008", "media-transcoder-01", "media-transcoder", "stopped",
               reason="Server.InternalError (2026-11-29 03:11:52 GMT)", reason_code="Server.InternalError",
               vols=["vol-0a1b2c3d4e5f60008"]),
+        # 9. Resize candidates: an oversized idle server, and a busy small one.
+        _inst("i-0a1b2c3d4e5f60010", "report-builder-01", "report-builder", "running", itype="t3.large"),
+        _inst("i-0a1b2c3d4e5f60011", "api-gateway-01", "api-gateway", "running", itype="t3.small"),
         # 8. NOT part of the POC (no vep-poc tag): invisible to reads, blocked at the gateway.
         _inst("i-0f9e8d7c6b5a40009", "payments-core-01", "payments-core", "stopped", poc=False, owner="payments",
               reason="User initiated (2026-11-29 20:00:00 GMT)", reason_code="Client.UserInitiatedShutdown"),
@@ -95,12 +99,12 @@ class SimulatedSandbox:
         return SimulatedWrite(self)
 
     def _advance(self, iid: str) -> None:
-        """Pending instances become running after one observation."""
+        """Pending/stopping instances settle after one observation."""
         inst = self.world["instances"][iid]
         if inst["State"] == "pending":
-            self.world["polls"][iid] = self.world["polls"].get(iid, 0) + 1
-            if self.world["polls"][iid] >= 1:
-                inst["State"] = "running"
+            inst["State"] = "running"
+        elif inst["State"] == "stopping" and inst["_stop_behavior"] != "stuck":
+            inst["State"] = "stopped"
 
 
 def _public(inst: dict[str, Any]) -> dict[str, Any]:
@@ -163,7 +167,8 @@ class SimulatedRead:
         now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
         inst = self.sb.world["instances"].get(instance_id)
         running = inst and inst["State"] == "running"
-        return [{"Timestamp": (now - timedelta(hours=h)).isoformat(), "Average": 12.5 if running else 0.0}
+        load = {"report-builder": 3.1, "api-gateway": 88.4}.get(inst["Tags"].get("App"), 12.5) if inst else 0.0
+        return [{"Timestamp": (now - timedelta(hours=h)).isoformat(), "Average": load if running else 0.0}
                 for h in range(min(hours, 24), 0, -1)] if inst else []
 
 
@@ -193,3 +198,34 @@ class SimulatedWrite:
             if prev == "stopped":
                 inst["State"] = "pending"
             return {"request_id": request_id, "previous_state": prev, "current_state": inst["State"]}
+
+    def _guard(self, instance_id: str, op: str) -> dict[str, Any]:
+        inst = self.sb.world["instances"].get(instance_id)
+        if inst is None:
+            raise ValueError(f"InvalidInstanceID.NotFound: {instance_id}")
+        if inst["Tags"].get("vep-poc") != "true":
+            raise PermissionError(f"UnauthorizedOperation: executor role may not {op} {instance_id}")
+        return inst
+
+    def stop_instance(self, instance_id: str) -> dict[str, Any]:
+        with self.sb._lock:
+            inst = self._guard(instance_id, "stop")
+            request_id = str(uuid.uuid4())
+            self.sb.world["write_log"].append({"op": "StopInstances", "instance_id": instance_id, "request_id": request_id})
+            if inst["_stop_behavior"] == "ambiguous":
+                raise AmbiguousWriteOutcome(f"Timed out waiting for StopInstances response (request {request_id})")
+            prev = inst["State"]
+            if prev == "running":
+                inst["State"] = "stopping"
+            return {"request_id": request_id, "previous_state": prev, "current_state": inst["State"]}
+
+    def modify_instance_type(self, instance_id: str, instance_type: str) -> dict[str, Any]:
+        with self.sb._lock:
+            inst = self._guard(instance_id, "modify")
+            if inst["State"] != "stopped":
+                raise ValueError(f"IncorrectInstanceState: {instance_id} is {inst['State']}, must be stopped")
+            request_id = str(uuid.uuid4())
+            self.sb.world["write_log"].append({"op": "ModifyInstanceAttribute", "instance_id": instance_id,
+                                               "instance_type": instance_type, "request_id": request_id})
+            inst["InstanceType"] = instance_type
+            return {"request_id": request_id}
