@@ -35,7 +35,9 @@ class HeuristicBrain:
             call("escalate", reason=f"Target {target} cannot be acted on: {inst['error']}",
                  evidence=[{"source": "describe_instance", "fact": inst["error"]}])
             return
-        if workflow_id == "resize-sandbox-instance":
+        if workflow_id == "website-triage":
+            self._triage(call, toolbox, target, ev)
+        elif workflow_id == "resize-sandbox-instance":
             self._resize(call, toolbox, inp, text, target, inst, ev)
         elif workflow_id == "restart-sandbox-service":
             self._restart(call, toolbox, inp, text, target, inst, ev)
@@ -260,6 +262,96 @@ class HeuristicBrain:
             postchecks=[f"{name} running and still running one poll later", "Instance status checks ok"],
             service_name=name,
         )
+
+    @staticmethod
+    def _triage(call, toolbox: ToolBox, target: str, ev: list[dict[str, str]]) -> None:
+        settings = toolbox.settings
+        h = call("check_server_health", instance_id=target)
+        if "error" in h:
+            call("escalate", reason=f"Could not check {target}: {h['error']}", evidence=ev)
+            return
+        name, state = h["name"], h["state"]
+        sc = h.get("status_checks", {})
+        svcs = h["predefined_services"] if isinstance(h["predefined_services"], list) else []
+        ev.append({"source": "check_server_health", "fact": f"{name} ({target}) is {state}, type {h['instance_type']}"})
+
+        def plan(action, summary, risks, prechecks, postchecks, service_name=None, target_type=None):
+            call("submit_plan", instance_id=target, summary=summary, evidence=ev, risks=risks, prechecks=prechecks,
+                 postchecks=postchecks, action=action, service_name=service_name, target_instance_type=target_type)
+
+        if h["owner_hold"]:
+            ev.append({"source": "check_server_health", "fact": "Owner hold tag vep-do-not-start=true"})
+            call("escalate", reason=f"The owner has placed a hold on {name} (runbook 2.2). Confirm with the owner first.", evidence=ev)
+            return
+        bad_vols = [v for v in h["volumes"] if v["state"] not in ("in-use", "available")]
+        if bad_vols or not h["volumes"]:
+            ev.append({"source": "check_server_health", "fact": ", ".join(f"{v['volume_id']} {v['state']}" for v in h["volumes"]) or "no volumes"})
+            call("escalate", reason=f"An attached EBS volume on {name} is not healthy (runbook 2.3).", evidence=ev)
+            return
+        # 3.1 stopped server
+        if state == "stopped":
+            ev.append({"source": "check_server_health", "fact": f"Stop reason: {h.get('stop_reason') or 'unknown'}"})
+            risks = []
+            reason = (h.get("stop_reason") or "").lower()
+            if "scheduled" in reason:
+                risks.append("Stopped by a scheduler; it may be stopped again at the next scheduled stop (RB-EC2-START 3.3).")
+            if "server." in reason:
+                risks.append("Previous stop was a host-side failure; watch status checks closely (RB-EC2-START 3.4).")
+            plan("start", f"The site is down because {name} is stopped. Start it.",
+                 risks or ["Low: user-initiated stop, healthy volumes."],
+                 ["Instance still stopped", "Still tagged vep-poc=true", "No hold tag"],
+                 ["State running", "Status checks ok", "Predefined services running"])
+            return
+        if state != "running":
+            call("request_clarification", question=f"{name} is {state}. Shall I re-check in a few minutes? (runbook 3.2)")
+            return
+        ev.append({"source": "check_server_health", "fact": f"status checks: system {sc.get('system_status')}, instance {sc.get('instance_status')}"})
+        if "impaired" in (sc.get("system_status"), sc.get("instance_status")):
+            call("escalate", reason=f"{name} is running but its status checks are impaired; an engineer needs to look (runbook 3.3).", evidence=ev)
+            return
+        ssm = h["ssm"]
+        if ssm.get("ping_status") != "Online":
+            ev.append({"source": "check_server_health", "fact": f"SSM agent: {ssm.get('ping_status', 'not managed')}"})
+            call("escalate", reason=f"The SSM agent on {name} is not Online, so its services cannot be checked or "
+                                    "restarted (runbook 3.4).", evidence=ev)
+            return
+        for s in svcs:
+            ev.append({"source": "check_server_health", "fact": f"service {s['service_name']} is {s['status']}"})
+        down = [s for s in svcs if s["status"] in ("stopped", "failed")]
+        if down:
+            first = down[0]
+            if not first["allowlisted_for_restart"]:
+                call("escalate", reason=f"{first['service_name']} is down but not on the restart allowlist (runbook 3.5).", evidence=ev)
+                return
+            risks = ["A restart briefly interrupts the site."]
+            if first["status"] == "failed":
+                risks.append("The service crashed (failed state); it may crash again (RB-SVC-RESTART 4.4).")
+            if len(down) > 1:
+                risks.append("Also down: " + ", ".join(s["service_name"] for s in down[1:]) + "; raise a new triage task after this fix.")
+            plan("restart_service", f"The site is down because {first['service_name']} is {first['status']} on {name}. Restart it.",
+                 risks, ["Instance running", "SSM agent Online", f"{first['service_name']} still down", "Service allowlisted"],
+                 [f"{first['service_name']} running and still running one poll later", "Status checks ok"],
+                 service_name=first["service_name"])
+            return
+        cpu = h.get("cpu_average_24h_percent")
+        ev.append({"source": "check_server_health", "fact": f"average CPU {cpu}% over 24h"})
+        if cpu is not None and cpu >= 80:
+            order = list(settings.allowed_instance_types)
+            cur = h["instance_type"]
+            nxt = order[order.index(cur) + 1] if cur in order and order.index(cur) + 1 < len(order) else None
+            if nxt is None:
+                call("escalate", reason=f"{name} is overloaded ({cpu}% CPU) but already at the largest allowlisted type "
+                                        f"or off the list ({cur}) (runbook 3.6).", evidence=ev)
+                return
+            plan("resize", f"The site is slow because {name} is overloaded ({cpu}% average CPU on {cur}). Resize to {nxt}.",
+                 ["Downtime: the server is stopped, resized and started (RB-EC2-RESIZE 4.1)."],
+                 [f"Instance type still {cur}", "Instance still running", "No hold tag"],
+                 [f"Instance type {nxt}", "State running", "Status checks ok", "Predefined services running"],
+                 target_type=nxt)
+            return
+        call("escalate", reason=f"{name} looks healthy: running, status checks ok, predefined services running, CPU {cpu}%. "
+                                "The fault is likely in the application, network or DNS, which this role does not "
+                                "change (runbook 3.7).", evidence=ev)
 
 
 def _call(toolbox: ToolBox, name: str, args: dict[str, Any]) -> dict[str, Any]:

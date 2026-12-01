@@ -116,7 +116,11 @@ class PolicyGateway:
             return reasons + [f"workflow {plan.workflow} is not enabled"], ctx
         if plan.workflow != task.workflow:
             reasons.append("plan workflow does not match the task's workflow")
-        if plan.operation != workflow.operation:
+        try:
+            expected_op = workflow.operation_for(plan.parameters)
+        except (KeyError, TypeError, ValueError):
+            expected_op = None
+        if plan.operation != expected_op:
             reasons.append(f"operation {plan.operation} is not the allowlisted operation for {workflow.id}")
         if plan.account_id != self.s.sandbox_account_id or plan.region != self.s.region:
             reasons.append("plan targets an account or region outside the sandbox")

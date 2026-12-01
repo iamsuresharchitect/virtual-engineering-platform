@@ -165,7 +165,7 @@ class Platform:
             plan = Plan(
                 task_id=task.id,
                 workflow=workflow.id,
-                operation=workflow.operation,
+                operation=workflow.operation_for(parameters),
                 account_id=self.settings.sandbox_account_id,
                 region=self.settings.region,
                 instance_id=payload["instance_id"],

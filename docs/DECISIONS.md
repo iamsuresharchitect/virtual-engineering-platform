@@ -4,10 +4,12 @@ The design leaves these decisions open. The POC picks a default for each so it r
 
 | Open decision | Owner | Default in this build | Where to change |
 |---|---|---|---|
-| Formal selection of the pilot workflow | Project owner | "Restore a stopped sandbox server" (EC2 StartInstances); "Resize a sandbox instance" and "Restart a stopped service" added as further workflows | `enabled_workflows` / `VEP_ENABLED_WORKFLOWS` |
+| Formal selection of the pilot workflow | Project owner | **Decided 2026-12-01: website down or slow triage** (`website-triage`), with fixes start / restart service / resize. The three building blocks stay enabled on their own | `enabled_workflows` / `VEP_ENABLED_WORKFLOWS` |
 | Resize allowlist | Cloud SME / security | t3.micro, t3.small, t3.medium, t3.large | `allowed_instance_types` and the executor IAM policy (keep both in sync) |
 | Service restart allowlist | Cloud SME / app owners | W3SVC, Spooler, LanmanServer, nginx, queue-consumer, report-worker (examples) | `allowed_services` **and** `allowedValues` in `infra/ssm/VEP-RestartService.json` (keep both in sync) |
 | Agent read role may run one SSM document | Security | Yes: `VEP-GetServiceStatus` only, read-only, sandbox-owned; every other document is denied | `infra/iam/agent-read-role-policy.json` |
+| Predefined services per site | App owners | Instance tag `vep-services` (comma list); only these can be restarted by triage | Tag on each sandbox instance |
+| "Slow" threshold for a resize | Cloud SME | 24h average CPU ≥ 80%, next allowlisted type up | `vep/knowledge/runbook_website_triage.md` 3.6 |
 | Sandbox account, region, test instances | Cloud SME | Placeholder account `111122223333`, `us-east-1`, instances tagged `vep-poc=true` | `config/settings.json` or `VEP_*` env vars |
 | Postchecks include application health? | Cloud SME / app owner | No: EC2 state + system + instance status checks | `vep/gateway.py` `_postchecks` |
 | Approved AI model and model-data policy | Security / architecture | `claude-opus-5-5` via the Anthropic API, server-side refusal fallback on | `VEP_MODEL`, `VEP_MODEL_FALLBACKS=0` |

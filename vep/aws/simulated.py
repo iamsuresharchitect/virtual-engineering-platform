@@ -48,9 +48,11 @@ def default_world() -> dict[str, Any]:
     instances = [
         # 1. Normal case: user stopped it last night; safe to start.
         _inst("i-0a1b2c3d4e5f60001", "billing-api-01", "billing-api", "stopped",
+              tags={"vep-services": "nginx"}, services={"nginx": "running"},
               reason="User initiated (2026-11-29 22:14:03 GMT)", reason_code="Client.UserInitiatedShutdown"),
         # 2. Already running: no start needed.
-        _inst("i-0a1b2c3d4e5f60002", "reporting-01", "reporting", "running"),
+        _inst("i-0a1b2c3d4e5f60002", "reporting-01", "reporting", "running",
+              tags={"vep-services": "nginx"}, services={"nginx": "running"}),
         # 3. Ambiguous: two stopped instances for the same app.
         _inst("i-0a1b2c3d4e5f60003", "inventory-01", "inventory", "stopped",
               reason="User initiated (2026-11-28 18:02:11 GMT)", reason_code="Client.UserInitiatedShutdown"),
@@ -74,15 +76,16 @@ def default_world() -> dict[str, Any]:
               vols=["vol-0a1b2c3d4e5f60008"]),
         # 9. Resize candidates: an oversized idle server, and a busy small one.
         _inst("i-0a1b2c3d4e5f60010", "report-builder-01", "report-builder", "running", itype="t3.large",
-              services={"report-worker": "stopped"}),
+              tags={"vep-services": "report-worker"}, services={"report-worker": "stopped"}),
         _inst("i-0a1b2c3d4e5f60011", "api-gateway-01", "api-gateway", "running", itype="t3.small",
-              services={"nginx": "running"}),
+              tags={"vep-services": "nginx"}, services={"nginx": "running"}),
         # 10. Service restart candidates.
         _inst("i-0a1b2c3d4e5f60012", "web-portal-01", "web-portal", "running", platform="Windows",
-              services={"W3SVC": "stopped", "Spooler": "running", "MSSQLSERVER": "running"}),
+              tags={"vep-services": "W3SVC"}, services={"W3SVC": "stopped", "Spooler": "running", "MSSQLSERVER": "running"}),
         _inst("i-0a1b2c3d4e5f60013", "queue-worker-01", "queue-worker", "running",
-              services={"queue-consumer": "failed", "nginx": "running"}, restart_behavior="fails_again"),
+              tags={"vep-services": "queue-consumer"}, services={"queue-consumer": "failed", "nginx": "running"}, restart_behavior="fails_again"),
         _inst("i-0a1b2c3d4e5f60014", "file-share-01", "file-share", "running", platform="Windows", ssm="ConnectionLost",
+              tags={"vep-services": "LanmanServer"},
               services={"LanmanServer": "stopped"}),
         # 8. NOT part of the POC (no vep-poc tag): invisible to reads, blocked at the gateway.
         _inst("i-0f9e8d7c6b5a40009", "payments-core-01", "payments-core", "stopped", poc=False, owner="payments",

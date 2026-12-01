@@ -22,7 +22,8 @@ class Settings:
     do_not_start_tag_key: str = "vep-do-not-start"
 
     # Workflows the platform will accept. Each one is a module in vep/workflows.
-    enabled_workflows: tuple[str, ...] = ("restore-stopped-sandbox-server", "resize-sandbox-instance",
+    # The PoC pilot is website-triage; the other three are its building blocks, also usable on their own.
+    enabled_workflows: tuple[str, ...] = ("website-triage", "restore-stopped-sandbox-server", "resize-sandbox-instance",
                                           "restart-sandbox-service")
     # Instance types the resize workflow may change to (gateway and IAM both enforce this)
     allowed_instance_types: tuple[str, ...] = ("t3.micro", "t3.small", "t3.medium", "t3.large")

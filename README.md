@@ -1,6 +1,6 @@
 # Virtual Engineering Platform (POC)
 
-A governed agentic AI platform for human-led infrastructure operations. This POC delivers **one supervised virtual engineer** working in an **isolated non-production sandbox**. The pilot workflow is "Restore a stopped sandbox server"; two more workflows, "Resize a sandbox instance" and "Restart a stopped service on a sandbox server", show how new use cases plug into the same governance. See `docs/ADDING_A_WORKFLOW.md`.
+A governed agentic AI platform for human-led infrastructure operations. This POC delivers **one supervised virtual engineer** working in an **isolated non-production sandbox**. The PoC pilot is **website down or slow triage**: a user reports a site problem, the agent checks the server's overall health and the site's predefined services, and proposes one approved fix (start the server, restart a service, or resize the server). Each fix is a building-block workflow ("Restore a stopped sandbox server", "Resize a sandbox instance", "Restart a stopped service on a sandbox server") that can also be used on its own and shows how new use cases plug into the same governance. See `docs/ADDING_A_WORKFLOW.md`.
 
 The agent investigates and plans. It cannot change anything. A human approves the exact plan, and a separate policy gateway with no LLM re-checks everything before making one allowlisted, deterministic AWS call.
 
@@ -42,7 +42,8 @@ python -m venv .venv && . .venv/bin/activate
 pip install -e ".[dev]"
 
 pytest -q                     # 55 tests: acceptance scenarios + negative security tests, both workflows
-vep demo --brain heuristic    # runs 18 scenarios (restore, resize, service restart) end to end against the simulated sandbox
+vep demo --brain heuristic    # the website triage flow: 12 scenarios end to end against the simulated sandbox
+vep demo --brain heuristic --all  # plus the 18 building-block scenarios
 
 VEP_DEMO_PASSWORD=demo vep init-demo   # users alice (requester), bob (approver), carol (admin)
 vep serve                              # http://127.0.0.1:8000
@@ -89,6 +90,17 @@ The gateway assumes the executor role only at the moment of the write. Both the 
 ## Resize workflow
 
 Pick "Resize a sandbox instance" in the console (or `"workflow": "resize-sandbox-instance"`). The agent resolves the server, asks for the target type if missing, checks the allowlist, state, holds, volumes and CPU, and proposes a plan. The backend binds the current type and state into the plan; the gateway re-checks them right before executing Stop → ModifyInstanceAttribute → Start as one approved sequence. A failed or ambiguous step stops the sequence and escalates with the completed steps listed. Tests: `tests/test_resize.py`.
+
+## Website triage (PoC pilot)
+
+Pick "Website down or slow: triage and fix" in the console (or `"workflow": "website-triage"`). Runbook `RB-WEB-TRIAGE`.
+
+1. The agent resolves the server behind the site (asks if none or several match).
+2. `check_server_health` returns, in one read: state and stop reason, owner hold, EC2 status checks, volumes, 24h CPU, SSM agent, and the status of the site's **predefined services** (instance tag `vep-services`, e.g. `W3SVC` or `nginx`).
+3. It picks at most one fix, first match wins: server stopped → **start**; a predefined service stopped or failed → **restart_service**; services fine but CPU ≥ 80% → **resize** to the next allowlisted type. Hold, bad volume, impaired status checks, SSM offline, service not allowlisted, or everything healthy → escalate with the evidence.
+4. The plan's operation is the real write (StartInstances, RestartService or ResizeInstance) and the approval binds the action and its parameters. The gateway runs that action's own prechecks, writes and postchecks; after a start or resize it also checks every predefined service is running.
+
+Tests: `tests/test_website_triage.py`.
 
 ## Service restart workflow
 

@@ -67,6 +67,10 @@ class Workflow:
     # JSON-schema properties the agent supplies in submit_plan, beyond the common fields
     plan_param_schema: dict[str, Any] = {}
 
+    def operation_for(self, parameters: dict[str, Any]) -> str:
+        """The write the approval names. Fixed per workflow, except where a workflow chooses between actions."""
+        return self.operation
+
     # ---- plan building (backend, deterministic)
     def bind_parameters(self, agent_params: dict[str, Any], instance: dict[str, Any], settings: Settings,
                         reader: ReadBackend | None = None) -> dict[str, Any]:
