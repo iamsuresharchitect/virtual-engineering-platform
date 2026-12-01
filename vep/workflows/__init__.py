@@ -3,9 +3,10 @@ from __future__ import annotations
 
 from .base import ExecContext, StepFailed, StepRecord, Workflow
 from .resize_instance import ResizeInstance
+from .restart_service import RestartService
 from .restore_server import RestoreStoppedServer
 
-REGISTRY: dict[str, Workflow] = {w.id: w for w in (RestoreStoppedServer(), ResizeInstance())}
+REGISTRY: dict[str, Workflow] = {w.id: w for w in (RestoreStoppedServer(), ResizeInstance(), RestartService())}
 DEFAULT_WORKFLOW = RestoreStoppedServer.id
 
 

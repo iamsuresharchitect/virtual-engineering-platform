@@ -23,9 +23,11 @@ def make_backends(settings: Settings):
 
     if not settings.aws_write_role_arn:
         raise ValueError("aws mode needs VEP_AWS_WRITE_ROLE_ARN: the executor role only the gateway assumes")
-    reader = BotoRead(settings.region, profile=settings.aws_read_profile, role_arn=settings.aws_read_role_arn)
+    reader = BotoRead(settings.region, profile=settings.aws_read_profile, role_arn=settings.aws_read_role_arn,
+                      status_document=settings.ssm_status_document)
     # Created lazily, per write, only by the gateway.
-    return reader, lambda: BotoWrite(settings.region, role_arn=settings.aws_write_role_arn, profile=settings.aws_read_profile)
+    return reader, lambda: BotoWrite(settings.region, role_arn=settings.aws_write_role_arn, profile=settings.aws_read_profile,
+                                     restart_document=settings.ssm_restart_document)
 
 
 def make_brain(settings: Settings):

@@ -124,12 +124,14 @@ def create_app(platform: Platform) -> FastAPI:
     @app.post("/tasks")
     def create(request: Request, background: BackgroundTasks, csrf: str = Form(...), request_text: str = Form(...),
                instance_id: str = Form(""), app_tag: str = Form(""), urgency: str = Form("normal"),
-               workflow: str = Form("restore-stopped-sandbox-server"), target_instance_type: str = Form("")):
+               workflow: str = Form("restore-stopped-sandbox-server"), target_instance_type: str = Form(""),
+               service_name: str = Form("")):
         user, _ = require(request, csrf)
         try:
             task = platform.create_task(user.username, {
                 "request": request_text, "instance_id": instance_id.strip() or None, "app_tag": app_tag.strip() or None,
                 "urgency": urgency, "workflow": workflow, "target_instance_type": target_instance_type.strip() or None,
+                "service_name": service_name.strip() or None,
                 "account_id": platform.settings.sandbox_account_id, "region": platform.settings.region})
         except (IntakeRejected, NotAllowed) as exc:
             return RedirectResponse(f"/?error={exc}", status_code=303)

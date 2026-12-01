@@ -1,0 +1,56 @@
+{
+  "schemaVersion": "2.2",
+  "description": "VEP executor: restart exactly one allowlisted service. Run only by the policy gateway after a signed human approval.",
+  "parameters": {
+    "ServiceName": {
+      "type": "String",
+      "description": "Allowlisted service to restart",
+      "allowedValues": [
+        "W3SVC",
+        "Spooler",
+        "LanmanServer",
+        "nginx",
+        "queue-consumer",
+        "report-worker"
+      ]
+    }
+  },
+  "mainSteps": [
+    {
+      "action": "aws:runPowerShellScript",
+      "name": "WindowsRestart",
+      "precondition": {
+        "StringEquals": [
+          "platformType",
+          "Windows"
+        ]
+      },
+      "inputs": {
+        "timeoutSeconds": "60",
+        "runCommand": [
+          "$ErrorActionPreference = 'Stop'",
+          "Restart-Service -Name '{{ ServiceName }}' -Force",
+          "(Get-Service -Name '{{ ServiceName }}').Status"
+        ]
+      }
+    },
+    {
+      "action": "aws:runShellScript",
+      "name": "LinuxRestart",
+      "precondition": {
+        "StringEquals": [
+          "platformType",
+          "Linux"
+        ]
+      },
+      "inputs": {
+        "timeoutSeconds": "60",
+        "runCommand": [
+          "set -e",
+          "systemctl restart '{{ ServiceName }}'",
+          "systemctl is-active '{{ ServiceName }}'"
+        ]
+      }
+    }
+  ]
+}

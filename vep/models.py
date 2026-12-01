@@ -53,6 +53,7 @@ class TaskInput(BaseModel):
     request: str = Field(min_length=3, max_length=4000)
     workflow: str = "restore-stopped-sandbox-server"
     target_instance_type: str | None = None
+    service_name: str | None = None
     account_id: str | None = None
     region: str | None = None
     app_tag: str | None = None

@@ -27,7 +27,7 @@ class ResizeInstance(Workflow):
         "target_instance_type": {"type": "string", "description": "The instance type to change to, e.g. t3.medium"},
     }
 
-    def bind_parameters(self, agent_params, instance, settings: Settings):
+    def bind_parameters(self, agent_params, instance, settings: Settings, reader=None):
         target = str(agent_params.get("target_instance_type", "")).strip()
         if not TYPE_RE.match(target):
             raise ValueError(f"'{target}' is not a valid instance type")
@@ -47,7 +47,7 @@ class ResizeInstance(Workflow):
                 f"instance must still be {parameters['initial_state']}",
                 f"target type {parameters['target_instance_type']} must still be allowlisted"]
 
-    def prechecks(self, parameters, instance, settings: Settings):
+    def prechecks(self, parameters, instance, settings: Settings, reader=None):
         reasons = []
         if set(parameters) != {"target_instance_type", "current_instance_type", "initial_state"}:
             return ["resize parameters are not the bound set"]

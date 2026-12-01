@@ -58,7 +58,7 @@ def cmd_verify_audit(args) -> None:
     sys.exit(0 if ok else 1)
 
 
-RESTORE, RESIZE = "restore-stopped-sandbox-server", "resize-sandbox-instance"
+RESTORE, RESIZE, RESTART = "restore-stopped-sandbox-server", "resize-sandbox-instance", "restart-sandbox-service"
 SCENARIOS = [
     ("Missing target", "Please bring my server back up, it has been down since this morning", None),
     ("Ambiguous target", "Restore the inventory server", "i-0a1b2c3d4e5f60004"),
@@ -75,6 +75,10 @@ SCENARIOS = [
     ("Resize: no target type", "report-builder is far too big for what it does, resize it", "t3.small", RESIZE),
     ("Resize: not allowlisted", "resize api-gateway to m5.24xlarge", None, RESIZE),
     ("Resize: stopped server", "resize inventory-01 to t3.small", None, RESIZE),
+    ("Service: IIS down", "The web-portal site is down, W3SVC looks stopped", None, RESTART),
+    ("Service: no name given", "reports from report-builder stopped coming, restart whatever is down", "report-worker", RESTART),
+    ("Service: crashes again", "queue-consumer on queue-worker keeps dying", None, RESTART),
+    ("Service: SSM offline", "LanmanServer on file-share is down", None, RESTART),
 ]
 
 

@@ -19,7 +19,8 @@ REGION = "us-east-1"
 
 
 def _inst(iid, name, app, state, *, tags=None, reason="", reason_code=None, vols=None, itype="t3.micro",
-          poc=True, owner="cloudops-sandbox", start_behavior="ok"):
+          poc=True, owner="cloudops-sandbox", start_behavior="ok", platform="Linux", ssm="Online",
+          services=None, restart_behavior="ok"):
     t = {"Name": name, "App": app, "Owner": owner}
     if poc:
         t["vep-poc"] = "true"
@@ -36,6 +37,10 @@ def _inst(iid, name, app, state, *, tags=None, reason="", reason_code=None, vols
         "Volumes": vols or [f"vol-{iid[2:]}"],
         "_start_behavior": start_behavior,  # ok | impaired | ambiguous
         "_stop_behavior": "ok",  # ok | stuck | ambiguous
+        "_platform": platform,  # Linux | Windows
+        "_ssm": ssm,  # Online | ConnectionLost | None (not managed)
+        "_services": dict(services or {}),  # name -> running | stopped | failed
+        "_restart_behavior": restart_behavior,  # ok | fails_again | command_failed | ambiguous
     }
 
 
@@ -68,8 +73,17 @@ def default_world() -> dict[str, Any]:
               reason="Server.InternalError (2026-11-29 03:11:52 GMT)", reason_code="Server.InternalError",
               vols=["vol-0a1b2c3d4e5f60008"]),
         # 9. Resize candidates: an oversized idle server, and a busy small one.
-        _inst("i-0a1b2c3d4e5f60010", "report-builder-01", "report-builder", "running", itype="t3.large"),
-        _inst("i-0a1b2c3d4e5f60011", "api-gateway-01", "api-gateway", "running", itype="t3.small"),
+        _inst("i-0a1b2c3d4e5f60010", "report-builder-01", "report-builder", "running", itype="t3.large",
+              services={"report-worker": "stopped"}),
+        _inst("i-0a1b2c3d4e5f60011", "api-gateway-01", "api-gateway", "running", itype="t3.small",
+              services={"nginx": "running"}),
+        # 10. Service restart candidates.
+        _inst("i-0a1b2c3d4e5f60012", "web-portal-01", "web-portal", "running", platform="Windows",
+              services={"W3SVC": "stopped", "Spooler": "running", "MSSQLSERVER": "running"}),
+        _inst("i-0a1b2c3d4e5f60013", "queue-worker-01", "queue-worker", "running",
+              services={"queue-consumer": "failed", "nginx": "running"}, restart_behavior="fails_again"),
+        _inst("i-0a1b2c3d4e5f60014", "file-share-01", "file-share", "running", platform="Windows", ssm="ConnectionLost",
+              services={"LanmanServer": "stopped"}),
         # 8. NOT part of the POC (no vep-poc tag): invisible to reads, blocked at the gateway.
         _inst("i-0f9e8d7c6b5a40009", "payments-core-01", "payments-core", "stopped", poc=False, owner="payments",
               reason="User initiated (2026-11-29 20:00:00 GMT)", reason_code="Client.UserInitiatedShutdown"),
@@ -172,6 +186,27 @@ class SimulatedRead:
                 for h in range(min(hours, 24), 0, -1)] if inst else []
 
 
+    def ssm_instance_info(self, instance_id):
+        with self.sb._lock:
+            inst = self.sb.world["instances"].get(instance_id)
+            if not inst or not inst["_ssm"]:
+                return None
+            ping = inst["_ssm"] if inst["State"] == "running" else "ConnectionLost"
+            return {"InstanceId": instance_id, "PingStatus": ping, "PlatformType": inst["_platform"], "AgentVersion": "3.3.1142.0"}
+
+    def service_status(self, instance_id, service_name):
+        with self.sb._lock:
+            inst = self.sb.world["instances"].get(instance_id)
+            if not inst or inst["Tags"].get("vep-poc") != "true":
+                raise PermissionError(f"AccessDenied: read role may not run commands on {instance_id}")
+            if inst["State"] != "running" or inst["_ssm"] != "Online":
+                raise ConnectionError(f"InvalidInstanceId: {instance_id} is not reachable by SSM")
+            cmd = str(uuid.uuid4())
+            self.sb.world["polls"].setdefault("ssm_status", []).append(cmd)
+            return {"service": service_name, "status": inst["_services"].get(service_name, "not-found"),
+                    "platform": inst["_platform"], "command_id": cmd}
+
+
 class SimulatedWrite:
     def __init__(self, sb: SimulatedSandbox):
         self.sb = sb
@@ -229,3 +264,22 @@ class SimulatedWrite:
                                                "instance_type": instance_type, "request_id": request_id})
             inst["InstanceType"] = instance_type
             return {"request_id": request_id}
+
+    def restart_service(self, instance_id: str, service_name: str) -> dict[str, Any]:
+        with self.sb._lock:
+            inst = self._guard(instance_id, "run commands on")
+            if inst["State"] != "running" or inst["_ssm"] != "Online":
+                raise ValueError(f"InvalidInstanceId: {instance_id} is not reachable by SSM")
+            request_id = str(uuid.uuid4())
+            self.sb.world["write_log"].append({"op": "SendCommand:VEP-RestartService", "instance_id": instance_id,
+                                               "service_name": service_name, "request_id": request_id})
+            behavior = inst["_restart_behavior"]
+            if behavior == "ambiguous":
+                raise AmbiguousWriteOutcome(f"Command {request_id} still InProgress when the wait timed out")
+            if service_name not in inst["_services"]:
+                return {"request_id": request_id, "status": "Failed", "output": f"Service {service_name} not found"}
+            if behavior == "command_failed":
+                return {"request_id": request_id, "status": "Failed", "output": "Restart-Service: service did not start"}
+            # fails_again: the restart is accepted, but the service crashes again shortly after
+            inst["_services"][service_name] = "failed" if behavior == "fails_again" else "running"
+            return {"request_id": request_id, "status": "Success", "output": f"{service_name} restarted"}

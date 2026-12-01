@@ -68,7 +68,8 @@ class Workflow:
     plan_param_schema: dict[str, Any] = {}
 
     # ---- plan building (backend, deterministic)
-    def bind_parameters(self, agent_params: dict[str, Any], instance: dict[str, Any], settings: Settings) -> dict[str, Any]:
+    def bind_parameters(self, agent_params: dict[str, Any], instance: dict[str, Any], settings: Settings,
+                        reader: ReadBackend | None = None) -> dict[str, Any]:
         """Validate the agent's parameters and bind live facts the gateway will re-check. Raise ValueError to reject."""
         return {}
 
@@ -76,7 +77,8 @@ class Workflow:
         return []
 
     # ---- gateway hooks (deterministic, no LLM)
-    def prechecks(self, parameters: dict[str, Any], instance: dict[str, Any], settings: Settings) -> list[str]:
+    def prechecks(self, parameters: dict[str, Any], instance: dict[str, Any], settings: Settings,
+                  reader: ReadBackend | None = None) -> list[str]:
         """Return denial reasons based on the live instance, immediately before the write."""
         return []
 
