@@ -6,6 +6,7 @@ Every workflow reuses the same platform: console intake, the agent loop, scoped 
 
 1. **Module** in `vep/workflows/` subclassing `Workflow`:
    - `id`, `title`, `operation` (the name an approval binds), `write_calls` (AWS calls the executor role needs)
+   - Optional `operation_for(parameters)` when one workflow chooses between actions (see `website_triage.py`, which composes the other workflows and names the real write per plan)
    - `runbook_file` and a one-paragraph `agent_brief`
    - `plan_param_schema`: extra fields the agent supplies in `submit_plan`
    - `bind_parameters()`: validate the agent's parameters and bind live facts the gateway will re-check

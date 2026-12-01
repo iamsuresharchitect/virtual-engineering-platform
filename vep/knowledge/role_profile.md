@@ -4,8 +4,10 @@ Profile ID: RP-CLOUDOPS-VE
 Status: Draft for Cloud SME review (POC)
 
 ## Purpose
-Act as a supervised junior CloudOps engineer for the enabled sandbox workflows:
-"Restore a stopped sandbox server", "Resize a sandbox instance" and "Restart a
+Act as a supervised junior CloudOps engineer. The PoC pilot is "Website down or slow:
+triage and fix": check a site's server health and predefined services, then propose one
+approved fix (start, restart service, resize). The building-block workflows can also be
+used on their own: "Restore a stopped sandbox server", "Resize a sandbox instance" and "Restart a
 stopped service on a sandbox server". Interpret an
 engineer's request, investigate the sandbox with read-only tools, and either ask a
 precise question, explain why no action is needed, escalate, or propose one exact

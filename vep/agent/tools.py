@@ -164,7 +164,39 @@ class ToolBox:
         return {"instance_id": instance_id, "service_name": service_name, "status": r["status"],
                 "platform": r.get("platform"), "allowlisted_for_restart": service_name in self.settings.allowed_services}
 
-    READ_TOOLS = ("find_instances", "describe_instance", "get_instance_status", "get_volumes", "get_cpu_utilization",
+    def check_server_health(self, instance_id: str) -> dict[str, Any]:
+        """One call for website triage: overall server health plus the site's predefined services."""
+        from ..workflows.website_triage import SERVICES_TAG
+
+        self._check_account()
+        inst = self._get_in_scope(instance_id)
+        self.observed_instances.add(instance_id)
+        tags = _tags(inst)
+        state = inst["State"]["Name"]
+        out: dict[str, Any] = {**_summary(inst), "owner_hold": tags.get(self.settings.do_not_start_tag_key, "").lower() == "true",
+                               "stop_reason": inst.get("StateTransitionReason") if state != "running" else None}
+        out["status_checks"] = {k: v for k, v in self.get_instance_status(instance_id).items() if k != "instance_id"}
+        out["volumes"] = self.get_volumes(instance_id)["volumes"]
+        cpu = self.get_cpu_utilization(instance_id, 24)
+        out["cpu_average_24h_percent"] = cpu["average_cpu_percent"] if state == "running" else None
+        names = [s.strip() for s in tags.get(SERVICES_TAG, "").split(",") if s.strip()]
+        out["ssm"] = self.get_ssm_status(instance_id)
+        services = []
+        for name in names:
+            entry = {"service_name": name, "allowlisted_for_restart": name in self.settings.allowed_services}
+            if state != "running" or out["ssm"].get("ping_status") != "Online":
+                entry["status"] = "not checked (server not running or SSM agent not Online)"
+            else:
+                try:
+                    entry["status"] = self.reader.service_status(instance_id, name)["status"]
+                except Exception as exc:  # noqa: BLE001
+                    entry["status"] = f"unreadable ({type(exc).__name__})"
+            services.append(entry)
+        out["predefined_services"] = services or "none defined (no vep-services tag)"
+        out["allowed_instance_types"] = list(self.settings.allowed_instance_types)
+        return out
+
+    READ_TOOLS = ("check_server_health", "find_instances", "describe_instance", "get_instance_status", "get_volumes", "get_cpu_utilization",
                   "get_ssm_status", "get_service_status")
 
     # ------------------------------------------------------------------ proposals
@@ -231,6 +263,14 @@ _EVIDENCE = {
 }
 
 _BASE_SCHEMAS: list[dict[str, Any]] = [
+    {
+        "name": "check_server_health",
+        "description": "Overall health of one in-scope server in one call: state and stop reason, owner hold, EC2 status "
+                       "checks, volumes, 24h average CPU, SSM agent, and the status of the site's predefined services "
+                       "(tag vep-services). Start website triage with this.",
+        "input_schema": {"type": "object", "properties": {"instance_id": {"type": "string"}},
+                         "required": ["instance_id"], "additionalProperties": False},
+    },
     {
         "name": "find_instances",
         "description": "Search POC sandbox EC2 instances (only those tagged vep-poc=true) by App tag, Name or Owner substring. "
@@ -321,7 +361,7 @@ def tool_schemas(workflow: Workflow) -> list[dict[str, Any]]:
                        "describe_instance and the runbook checks.",
         "input_schema": {"type": "object", "properties": props, "required": list(props), "additionalProperties": False},
     }
-    return [*_BASE_SCHEMAS[:7], submit, *_BASE_SCHEMAS[7:]]
+    return [*_BASE_SCHEMAS[:8], submit, *_BASE_SCHEMAS[8:]]
 
 
 TOOL_SCHEMAS = tool_schemas(get_workflow(DEFAULT_WORKFLOW))
